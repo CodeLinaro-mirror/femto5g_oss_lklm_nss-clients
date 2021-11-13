@@ -620,6 +620,11 @@ static int nss_bf_change_qdisc(struct Qdisc *sch, struct nlattr *opt,
  */
 static void nss_bf_reset_class(struct nss_bf_class_data *cl)
 {
+	if (cl->qdisc == &noop_qdisc) {
+		nss_qdisc_trace("Class %x has no child qdisc to reset\n", cl->nq.qos_tag);
+		return;
+	}
+
 	nss_qdisc_reset(cl->qdisc);
 	nss_qdisc_info("Nssbf class resetted %px\n", cl->qdisc);
 }

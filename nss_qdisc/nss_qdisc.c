@@ -1162,8 +1162,15 @@ unsigned int nss_qdisc_drop(struct Qdisc *sch)
  */
 void nss_qdisc_reset(struct Qdisc *sch)
 {
-	struct nss_qdisc *nq = qdisc_priv(sch);
+	struct nss_qdisc *nq;
 
+	if(!(sch->flags & TCQ_F_NSS)) {
+		qdisc_reset_queue(sch);
+		nss_qdisc_info("Qdisc %px resetting non NSS qdisc\n", sch);
+		return;
+	}
+
+	nq = qdisc_priv(sch);
 	nss_qdisc_info("Qdisc %px (type %d) resetting\n",
 			sch, nq->type);
 
@@ -2122,8 +2129,8 @@ int __nss_qdisc_init(struct Qdisc *sch, struct nss_qdisc *nq, nss_shaper_node_ty
 	 */
 	if ((sch->parent == TC_H_ROOT) && (!nq->is_class)) {
 		nss_qdisc_info("Qdisc %px (type %d) is root\n", nq->qdisc, nq->type);
-		nss_qdisc_info("Qdisc %px dev-name%s qdisc_dev(sch)->qdisc%p, qdisc_dev(sch)->qdisc->handle %x\n", qdisc_dev(sch), qdisc_dev(sch)->name, qdisc_dev(sch)->qdisc, qdisc_dev(sch)->qdisc->handle);
-		nss_qdisc_info("Qdisc %px (sch %p) is root, sch->handle%x\n", nq->qdisc, sch, sch->handle);
+		nss_qdisc_info("Qdisc %px dev-name %s qdisc_dev(sch)->qdisc %px, qdisc_dev(sch)->qdisc->handle %x\n", qdisc_dev(sch), qdisc_dev(sch)->name, qdisc_dev(sch)->qdisc, qdisc_dev(sch)->qdisc->handle);
+		nss_qdisc_info("Qdisc %px (sch %px) is root, sch->handle %x\n", nq->qdisc, sch, sch->handle);
 		nq->is_root = true;
 		root = sch;
 	} else {
