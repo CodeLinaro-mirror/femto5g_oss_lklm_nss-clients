@@ -17,18 +17,18 @@
 #define __NSS_L2TPMGR_H__
 
 typedef int32_t (*get_ipsec_ifnum_by_dev_callback_t)(struct net_device *);
-typedef int32_t (*get_ipsec_ifnum_by_ipv4_addr_callback_t)(uint32_t *src_ip, uint32_t *dest_ip);
+typedef int32_t (*get_ipsec_ifnum_by_ip_addr_callback_t)(uint8_t ipversion, uint32_t *src_ip, uint32_t *dest_ip);
 
 /**
  * l2tpmgr_ipsecmgr_cb
  *	Callback to get the dummy IPSec interface number that was used to register with NSS
  *	by the IPSec manager when given the IPSec Linux dev.
  *	get_ifnum_by_dev: passes net_device ptr to get associated IPsec if_num in KLIPS
- *	get_ifnum_by_ipv4_addr: passes IPv4 src & dest addr in Big-endian form to get IPsec if_num in XFRM
+ *	get_ifnum_by_ip_addr: passes IPv4 src & dest addr in Big-endian form to get IPsec if_num in XFRM
  */
 struct l2tpmgr_ipsecmgr_cb {
 	get_ipsec_ifnum_by_dev_callback_t get_ifnum_by_dev;
-	get_ipsec_ifnum_by_ipv4_addr_callback_t get_ifnum_by_ipv4_addr;
+	get_ipsec_ifnum_by_ip_addr_callback_t get_ifnum_by_ip_addr;
 };
 
 #if defined(NSS_L2TP_IPSEC_BIND_BY_NETDEV)
