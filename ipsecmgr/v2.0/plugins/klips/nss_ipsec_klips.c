@@ -2071,7 +2071,7 @@ static struct notifier_block nss_ipsec_klips_ecm_conn_notifier = {
 #if defined(NSS_L2TPV2_ENABLED)
 static struct l2tpmgr_ipsecmgr_cb nss_ipsec_klips_l2tp =  {
 	.get_ifnum_by_dev = nss_ipsec_klips_get_inner_ifnum,
-	.get_ifnum_by_ipv4_addr = NULL
+	.get_ifnum_by_ip_addr = NULL
 };
 #endif
 

@@ -1,4 +1,5 @@
-/* Copyright (c) 2021, The Linux Foundation. All rights reserved.
+/*
+ * Copyright (c) 2021, The Linux Foundation. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -701,49 +702,48 @@ static int nss_ipsec_xfrm_ecm_conn_notify(struct notifier_block *nb, unsigned lo
 
 #if defined(NSS_L2TPV2_ENABLED) || defined(NSS_VXLAN_ENABLED)
 /*
- * nss_ipsec_xfrm_get_encap_ifnum()
- *»       Get ipsec tunnel NSS inner interface number.
- */
-static int32_t nss_ipsec_xfrm_get_inner_ifnum(uint32_t *src_ip, uint32_t *dest_ip)
-{
-
-	struct nss_ipsec_xfrm_drv *drv = &g_ipsec_xfrm;
-	struct nss_ipsec_xfrm_tunnel *tun;
-	xfrm_address_t remote = {0};
-	xfrm_address_t local = {0};
-	int32_t if_num;
-
-	nss_ipsec_xfrm_info("%p: src_ip %pI4 %pI4", drv, src_ip, dest_ip);
-	memcpy(&remote, dest_ip, 4);
-	memcpy(&local, src_ip, 4);
-
-	tun = nss_ipsec_xfrm_ref_tun(drv, &local, &remote, AF_INET);
-	if (!tun) {
-		nss_ipsec_xfrm_info("%p: No IPSec tunnel for the given SIP/DIP", drv);
-		return -1;
-	}
-
-	if_num = nss_cmn_get_interface_number_by_dev_and_type(tun->dev, NSS_DYNAMIC_INTERFACE_TYPE_IPSEC_CMN_INNER);
-	nss_ipsec_xfrm_info("%p: Tunnel %s Inner ifnum %d", tun, tun->dev->name, if_num);
-
-	nss_ipsec_xfrm_tunnel_deref(tun);
-	return if_num;
-}
-#endif
-
-#if defined(NSS_VXLAN_ENABLED)
-/*
  * nss_ipsec_xfrm_get_encap_ifnum_by_ip()
  *»       Get ipsec tunnel NSS inner interface number.
  */
 static int32_t nss_ipsec_xfrm_get_inner_ifnum_by_ip(uint8_t ip_version, uint32_t *src_ip, uint32_t *dest_ip)
 {
-	int32_t if_num = -1;
+	struct nss_ipsec_xfrm_drv *drv = &g_ipsec_xfrm;
+	struct nss_ipsec_xfrm_tunnel *tun;
+	xfrm_address_t remote = {0};
+	xfrm_address_t local = {0};
+	int32_t if_num;
+	uint8_t family;
 
-	if (ip_version == IPVERSION) {
-		if_num = nss_ipsec_xfrm_get_inner_ifnum(src_ip, dest_ip);
+	switch (ip_version) {
+	case IPVERSION:
+		family = AF_INET;
+		remote.a4 = *dest_ip;
+		local.a4 = *src_ip;
+		nss_ipsec_xfrm_trace("%px: src_ip %pxI4 %pxI4", drv, src_ip, dest_ip);
+		break;
+
+	case 6:
+		family = AF_INET6;
+		memcpy(&remote.in6, dest_ip, sizeof(struct in6_addr));
+		memcpy(&local.in6, src_ip, sizeof(struct in6_addr));
+		nss_ipsec_xfrm_trace("%px: src_ip %pxI6 %pxI6", drv, src_ip, dest_ip);
+		break;
+
+	default:
+		nss_ipsec_xfrm_warn("%px: invalid IP version:%u ", drv, ip_version);
+		return -1;
 	}
 
+	tun = nss_ipsec_xfrm_ref_tun(drv, &local, &remote, family);
+	if (!tun) {
+		nss_ipsec_xfrm_warn("%px: No IPSec tunnel for the given SIP/DIP", drv);
+		return -1;
+	}
+
+	if_num = nss_cmn_get_interface_number_by_dev_and_type(tun->dev, NSS_DYNAMIC_INTERFACE_TYPE_IPSEC_CMN_INNER);
+	nss_ipsec_xfrm_trace("%px: Tunnel %s Inner ifnum %d", tun, tun->dev->name, if_num);
+
+	nss_ipsec_xfrm_tunnel_deref(tun);
 	return if_num;
 }
 #endif
@@ -2008,7 +2008,7 @@ static struct xfrm_event_notifier xfrm_evt_notifier = {
 #if defined(NSS_L2TPV2_ENABLED)
 static struct l2tpmgr_ipsecmgr_cb xfrm_l2tp =  {
 	.get_ifnum_by_dev = NULL,
-	.get_ifnum_by_ipv4_addr = nss_ipsec_xfrm_get_inner_ifnum,
+	.get_ifnum_by_ip_addr = nss_ipsec_xfrm_get_inner_ifnum_by_ip,
 };
 #endif
 
