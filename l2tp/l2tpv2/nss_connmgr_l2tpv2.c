@@ -485,22 +485,16 @@ static void nss_connmgr_l2tpv2_bind_ipsec_by_ipaddr(struct nss_ctx_instance *nss
 	struct nss_l2tpv2_msg l2tpv2msg;
 	nss_tx_status_t status;
 	struct nss_l2tpv2_bind_ipsec_if_msg *l2tpv2_bind_ipsec_msg;
-	int32_t ipsec_ifnum;
-	get_ipsec_ifnum_by_ipv4_addr_callback_t ipsec_cb;
+	int32_t ipsec_ifnum = -1;
+	get_ipsec_ifnum_by_ip_addr_callback_t ipsec_cb;
 
 	/*
 	 * Check if the L2TP interface is applied over an IPsec (XFRM) interface by querying the IPsec
 	 * client by using the L2TP tunnel IPv4 source/destination addresses.
 	 */
 	rcu_read_lock();
-	ipsec_cb = rcu_dereference(ipsecmgr_cb.get_ifnum_by_ipv4_addr);
-	if (!ipsec_cb) {
-		rcu_read_unlock();
-		nss_connmgr_l2tpv2_info("%px: IPsec get_ifnum_by_ipv4_addr callback is not registered\n", nss_ctx);
-		return;
-	}
-
-	ipsec_ifnum = ipsec_cb(&l2tpv2_data->ip.v4.saddr.s_addr, &l2tpv2_data->ip.v4.daddr.s_addr);
+	ipsec_cb = rcu_dereference(ipsecmgr_cb.get_ifnum_by_ip_addr);
+	ipsec_ifnum = ipsec_cb ? ipsec_cb(IPVERSION, &l2tpv2_data->ip.v4.saddr.s_addr, &l2tpv2_data->ip.v4.daddr.s_addr) : -1;
 	rcu_read_unlock();
 
 	if (ipsec_ifnum < 0) {
@@ -790,23 +784,23 @@ EXPORT_SYMBOL(nss_connmgr_l2tpv2_does_connmgr_track);
  */
 void l2tpmgr_register_ipsecmgr_callback_by_ipaddr(struct l2tpmgr_ipsecmgr_cb *cb)
 {
-	get_ipsec_ifnum_by_ipv4_addr_callback_t ipsec_get_ifnum_by_ipv4_addr;
+	get_ipsec_ifnum_by_ip_addr_callback_t ipsec_get_ifnum_by_ip_addr;
 
 	rcu_read_lock();
-	ipsec_get_ifnum_by_ipv4_addr = rcu_dereference(ipsecmgr_cb.get_ifnum_by_ipv4_addr);
-	if (ipsec_get_ifnum_by_ipv4_addr) {
+	ipsec_get_ifnum_by_ip_addr = rcu_dereference(ipsecmgr_cb.get_ifnum_by_ip_addr);
+	if (ipsec_get_ifnum_by_ip_addr) {
 		rcu_read_unlock();
-		nss_connmgr_l2tpv2_info("%px: IPSecmgr Callback get_ifnum_by_ipv4_addr is already registered\n", cb);
+		nss_connmgr_l2tpv2_info("%px: IPSecmgr Callback get_ifnum_by_ip_addr is already registered\n", cb);
 		return;
 	}
 	rcu_read_unlock();
 
-	if (cb->get_ifnum_by_ipv4_addr == NULL) {
-		nss_connmgr_l2tpv2_warning("%px: IPSecmgr Callback get_ifnum_by_ipv4_addr is NULL\n", cb);
+	if (cb->get_ifnum_by_ip_addr == NULL) {
+		nss_connmgr_l2tpv2_warning("%px: IPSecmgr Callback get_ifnum_by_ip_addr is NULL\n", cb);
 		return;
 	}
 
-	rcu_assign_pointer(ipsecmgr_cb.get_ifnum_by_ipv4_addr, cb->get_ifnum_by_ipv4_addr);
+	rcu_assign_pointer(ipsecmgr_cb.get_ifnum_by_ip_addr, cb->get_ifnum_by_ip_addr);
 	synchronize_rcu();
 }
 EXPORT_SYMBOL(l2tpmgr_register_ipsecmgr_callback_by_ipaddr);
@@ -817,7 +811,7 @@ EXPORT_SYMBOL(l2tpmgr_register_ipsecmgr_callback_by_ipaddr);
  */
 void l2tpmgr_unregister_ipsecmgr_callback_by_ipaddr(void)
 {
-	rcu_assign_pointer(ipsecmgr_cb.get_ifnum_by_ipv4_addr, NULL);
+	rcu_assign_pointer(ipsecmgr_cb.get_ifnum_by_ip_addr, NULL);
 	synchronize_rcu();
 }
 EXPORT_SYMBOL(l2tpmgr_unregister_ipsecmgr_callback_by_ipaddr);
@@ -1047,7 +1041,7 @@ int __init nss_connmgr_l2tpv2_init_module(void)
 	 * Initialize ipsecmgr callback.
 	 */
 	rcu_assign_pointer(ipsecmgr_cb.get_ifnum_by_dev, NULL);
-	rcu_assign_pointer(ipsecmgr_cb.get_ifnum_by_ipv4_addr, NULL);
+	rcu_assign_pointer(ipsecmgr_cb.get_ifnum_by_ip_addr, NULL);
 	synchronize_rcu();
 	register_netdevice_notifier(&nss_connmgr_l2tpv2_notifier);
 	return 0;
