@@ -745,6 +745,11 @@ static int nss_wrr_change_qdisc(struct Qdisc *sch, struct nlattr *opt,
 
 static void nss_wrr_reset_class(struct nss_wrr_class_data *cl)
 {
+	if (cl->qdisc == &noop_qdisc) {
+		nss_qdisc_trace("Class %x has no child qdisc to reset\n", cl->nq.qos_tag);
+		return;
+	}
+
 	nss_qdisc_reset(cl->qdisc);
 	nss_qdisc_info("Nsswrr class resetted %px\n", cl->qdisc);
 }

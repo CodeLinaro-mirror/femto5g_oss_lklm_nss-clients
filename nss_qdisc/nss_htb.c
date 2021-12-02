@@ -884,6 +884,11 @@ static int nss_htb_change_qdisc(struct Qdisc *sch, struct nlattr *opt,
  */
 static void nss_htb_reset_class(struct nss_htb_class_data *cl)
 {
+	if (cl->qdisc == &noop_qdisc) {
+		nss_qdisc_trace("Class %x has no child qdisc to reset\n", cl->nq.qos_tag);
+		return;
+	}
+
 	nss_qdisc_reset(cl->qdisc);
 	nss_qdisc_trace("htb class %x reset\n", cl->nq.qos_tag);
 }
