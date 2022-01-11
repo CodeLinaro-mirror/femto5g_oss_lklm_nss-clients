@@ -1,9 +1,13 @@
 /*
  **************************************************************************
  * Copyright (c) 2014-2017, 2019-2021, The Linux Foundation. All rights reserved.
+ *
+ * Copyright (c) 2022, Qualcomm Innovation Center, Inc. All rights reserved.
+ *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
  * above copyright notice and this permission notice appear in all copies.
+ *
  * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
  * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
  * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
@@ -295,11 +299,14 @@ static int nss_bf_delete_class(struct Qdisc *sch, unsigned long arg)
 	struct nss_qdisc *nq_child = (struct nss_qdisc *)qdisc_priv(cl->qdisc);
 
 	/*
-	 * Since all classes are leaf nodes in our case, we dont have to make
-	 * that check.
+	 * If the class is the root class or has qdiscs attached, we do not
+	 * support deleting it.
 	 */
-	if (cl == &q->root)
+	if ((cl == &q->root) || (cl->qdisc != &noop_qdisc)) {
+		nss_qdisc_warning("Cannot delete bf class %x as it is the root "
+				  "class or has child qdisc attached\n", cl->nq.qos_tag);
 		return -EBUSY;
+	}
 
 	/*
 	 * The message to NSS should be sent to the parent of this class
@@ -313,7 +320,6 @@ static int nss_bf_delete_class(struct Qdisc *sch, unsigned long arg)
 	}
 
 	sch_tree_lock(sch);
-	qdisc_reset(cl->qdisc);
 	qdisc_class_hash_remove(&q->clhash, &cl->cl_common);
 	refcnt = nss_qdisc_atomic_sub_return(&cl->nq);
 	sch_tree_unlock(sch);
