@@ -1,9 +1,12 @@
 /*
  **************************************************************************
  * Copyright (c) 2016-2021, The Linux Foundation. All rights reserved.
+ * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
  * above copyright notice and this permission notice appear in all copies.
+ *
  * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
  * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
  * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
@@ -415,6 +418,37 @@ static int nss_bridge_mgr_del_bond_slave(struct net_device *bond_master,
 }
 
 /*
+ * nss_bridge_mgr_bond_fdb_join()
+ *	Update FDB state when a bond interface joining bridge.
+ */
+static int nss_bridge_mgr_bond_fdb_join(struct nss_bridge_pvt *b_pvt)
+{
+	/*
+	 * If already other bond devices are attached to bridge,
+	 * only increment bond_slave_num,
+	 */
+	spin_lock(&br_mgr_ctx.lock);
+	if (b_pvt->bond_slave_num) {
+		b_pvt->bond_slave_num++;
+		spin_unlock(&br_mgr_ctx.lock);
+		return NOTIFY_DONE;
+	}
+	b_pvt->bond_slave_num = 1;
+	spin_unlock(&br_mgr_ctx.lock);
+
+	/*
+	 * This is the first bond device being attached to bridge. In order to enforce Linux
+	 * bond slave selection in bridge flows involving bond interfaces, we need to disable
+	 * fdb learning on this bridge master to allow flow based bridging.
+	 */
+	if (nss_bridge_mgr_disable_fdb_learning(b_pvt) < 0) {
+		return NOTIFY_BAD;
+	}
+
+	return NOTIFY_DONE;
+}
+
+/*
  * nss_bridge_mgr_bond_master_join()
  *	Add a bond interface to bridge
  */
@@ -447,28 +481,7 @@ static int nss_bridge_mgr_bond_master_join(struct net_device *bond_master,
 		}
 	}
 
-	/*
-	 * If already other bond devices are attached to bridge,
-	 * only increment bond_slave_num,
-	 */
-	spin_lock(&br_mgr_ctx.lock);
-	if (b_pvt->bond_slave_num) {
-		b_pvt->bond_slave_num++;
-		spin_unlock(&br_mgr_ctx.lock);
-		return NOTIFY_DONE;
-	}
-	spin_unlock(&br_mgr_ctx.lock);
-
-	/*
-	 * This is the first bond device being attached to bridge. In order to enforce Linux
-	 * bond slave selection in bridge flows involving bond interfaces, we need to disable
-	 * fdb learning on this bridge master to allow flow based bridging.
-	 */
-	if (!nss_bridge_mgr_disable_fdb_learning(b_pvt)) {
-		spin_lock(&br_mgr_ctx.lock);
-		b_pvt->bond_slave_num = 1;
-		spin_unlock(&br_mgr_ctx.lock);
-
+	if (nss_bridge_mgr_bond_fdb_join(b_pvt) == NOTIFY_DONE) {
 		return NOTIFY_DONE;
 	}
 
@@ -486,6 +499,40 @@ cleanup:
 
 	return NOTIFY_BAD;
 }
+
+/*
+ * nss_bridge_mgr_bond_fdb_leave()
+ *	Update FDB state when a bond interface leaving bridge.
+ */
+static int nss_bridge_mgr_bond_fdb_leave(struct nss_bridge_pvt *b_pvt)
+{
+
+	nss_bridge_mgr_assert(b_pvt->bond_slave_num == 0);
+
+	/*
+	 * If more than one bond devices are attached to bridge,
+	 * only decrement the bond_slave_num
+	 */
+	spin_lock(&br_mgr_ctx.lock);
+	if (b_pvt->bond_slave_num > 1) {
+		b_pvt->bond_slave_num--;
+		spin_unlock(&br_mgr_ctx.lock);
+		return NOTIFY_DONE;
+	}
+	b_pvt->bond_slave_num = 0;
+	spin_unlock(&br_mgr_ctx.lock);
+
+	/*
+	 * The last bond interface is removed from bridge, we can switch back to FDB
+	 * learning mode.
+	 */
+	if (nss_bridge_mgr_enable_fdb_learning(b_pvt) < 0) {
+		return NOTIFY_BAD;
+	}
+
+	return NOTIFY_DONE;
+}
+
 
 /*
  * nss_bridge_mgr_bond_master_leave()
@@ -516,27 +563,7 @@ static int nss_bridge_mgr_bond_master_leave(struct net_device *bond_master,
 		}
 	}
 
-	/*
-	 * If more than one bond devices are attached to bridge,
-	 * only decrement the bond_slave_num
-	 */
-	spin_lock(&br_mgr_ctx.lock);
-	if (b_pvt->bond_slave_num > 1) {
-		b_pvt->bond_slave_num--;
-		spin_unlock(&br_mgr_ctx.lock);
-		return NOTIFY_DONE;
-	}
-	spin_unlock(&br_mgr_ctx.lock);
-
-	/*
-	 * The last bond interface is removed from bridge, we can switch back to FDB
-	 * learning mode.
-	 */
-	if (!nss_bridge_mgr_enable_fdb_learning(b_pvt)) {
-		spin_lock(&br_mgr_ctx.lock);
-		b_pvt->bond_slave_num = 0;
-		spin_unlock(&br_mgr_ctx.lock);
-
+	if (nss_bridge_mgr_bond_fdb_leave(b_pvt) == NOTIFY_DONE) {
 		return NOTIFY_DONE;
 	}
 
@@ -803,9 +830,10 @@ int nss_bridge_mgr_join_bridge(struct net_device *dev, struct nss_bridge_pvt *br
 			}
 
 			/*
-			 * Add the bond_master to bridge.
+			 * Update FDB state of the bridge. No need to add individual interfaces of bond to the bridge.
+			 * VLAN interface verifies that all interfaces are physical so, no need to verify again.
 			 */
-			if (nss_bridge_mgr_bond_master_join(real_dev, br) != NOTIFY_DONE) {
+			if (nss_bridge_mgr_bond_fdb_join(br) != NOTIFY_DONE) {
 				nss_bridge_mgr_warn("%px: Slaves of bond interface %s join bridge failed\n", br, real_dev->name);
 				nss_bridge_tx_leave_msg(br->ifnum, dev);
 				nss_vlan_mgr_leave_bridge(dev, br->vsi);
@@ -905,9 +933,10 @@ int nss_bridge_mgr_leave_bridge(struct net_device *dev, struct nss_bridge_pvt *b
 			}
 
 			/*
-			 * Remove the bond_master from bridge.
+			 * Update FDB state of the bridge. No need to add individual interfaces of bond to the bridge.
+			 * VLAN interface verifies that all interfaces are physical so, no need to verify again.
 			 */
-			if (nss_bridge_mgr_bond_master_leave(real_dev, br) != NOTIFY_DONE) {
+			if (nss_bridge_mgr_bond_fdb_leave(br) != NOTIFY_DONE) {
 				nss_bridge_mgr_warn("%px: Slaves of bond interface %s leave bridge failed\n", br, real_dev->name);
 				nss_vlan_mgr_join_bridge(dev, br->vsi);
 				nss_bridge_tx_join_msg(br->ifnum, dev);
