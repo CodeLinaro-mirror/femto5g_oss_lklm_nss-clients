@@ -1,6 +1,7 @@
 /*
  **************************************************************************
  * Copyright (c) 2021, The Linux Foundation. All rights reserved.
+ * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -31,6 +32,9 @@
 #include <net/genetlink.h>
 #include <net/sock.h>
 #include <net/arp.h>
+#include <linux/if_vlan.h>
+#include <linux/if_pppox.h>
+#include <linux/netdevice.h>
 
 #include <nss_api_if.h>
 #include <nss_cmn.h>
@@ -39,6 +43,8 @@
 #include "nss_nlcmn_if.h"
 #include "nss_nludp_st_if.h"
 #include "nss_nludp_st.h"
+
+#define NSS_NLUDP_ST_VLAN_ID_NOT_CONFIGURED 0xFFF
 
 /*
  * prototypes
@@ -727,6 +733,274 @@ static int nss_nludp_st_destroy_ipv4_rule(struct sk_buff *skb, struct nss_nludp_
 }
 
 /*
+ * nss_nludp_st_vlan_next_dev_get_and_hold()
+ *	Gets and hold the next device of the VLAN.
+ *
+ * It should be a physical ethernet interface.
+ */
+static struct net_device *nss_nludp_st_vlan_next_dev_get_and_hold(struct net_device *dev)
+{
+	struct net_device *next_dev;
+
+	next_dev = vlan_dev_next_dev(dev);
+	if (!next_dev) {
+		nss_nl_warn("%px: VLAN device's (%s) next dev is NULL\n", dev, dev->name);
+		return NULL;
+	}
+
+	if (is_vlan_dev(next_dev) || next_dev->type != ARPHRD_ETHER) {
+		nss_nl_warn("%px: QinQ or non-ethernet VLAN master (%s) is not supported\n", dev, next_dev->name);
+		return NULL;
+	}
+	dev_hold(next_dev);
+	return next_dev;
+}
+
+/*
+ * nss_nludp_st_ipv4_rawip_iface_config()
+ *	Configure the WAN interface as RmNet for IPv4 protocol.
+ */
+static int nss_nludp_st_ipv4_rawip_iface_config(struct net_device *dev, struct nss_ipv4_rule_create_msg *nircm)
+{
+#ifdef NSS_NETLINK_UDP_ST_NO_RMNET_SUPPORT
+	nss_nl_warn("%px: RAWIP is disabled\n", dev);
+	return -EINVAL;
+#else
+	nircm->conn_rule.return_interface_num = nss_rmnet_rx_get_ifnum(dev);
+	memset(nircm->conn_rule.return_mac, 0, ETH_ALEN);
+	ether_addr_copy((uint8_t *)nircm->conn_rule.flow_mac, dev->dev_addr);
+	nss_nl_info("%px: Speedtest RmNet WAN interface %s is configured\n", dev, dev->name);
+	return 0;
+#endif
+}
+
+/*
+ * nss_nludp_st_ipv4_eth_iface_config()
+ *	Configure the WAN interface as Ethernet for IPv4 protocol.
+ */
+static int nss_nludp_st_ipv4_eth_iface_config(struct net_device *dev, struct nss_ipv4_rule_create_msg *nircm)
+{
+	if (nss_nludp_st_get_macaddr_ipv4(nircm->tuple.return_ip, (uint8_t *)&nircm->conn_rule.return_mac)) {
+		nss_nl_warn("%px: Error in updating the return MAC Address\n", dev);
+		return -EINVAL;
+	}
+	ether_addr_copy((uint8_t *)nircm->conn_rule.flow_mac, dev->dev_addr);
+	nircm->conn_rule.return_interface_num = nss_cmn_get_interface_number_by_dev(dev);
+	if (nircm->conn_rule.return_interface_num < 0) {
+		nss_nl_warn("%px: Unable to get the NSS interface number of %s\n", dev, dev->name);
+		return -EINVAL;
+	}
+	nss_nl_info("%px: Speedtest Ethernet WAN interface %s is configured\n", dev, dev->name);
+	return 0;
+}
+
+/*
+ * nss_nludp_st_ipv4_set_vlan_tags()
+ *	Sets the VLAN tags for IPv4 protocol.
+ */
+static void nss_nludp_st_ipv4_set_vlan_tags(struct net_device *dev, struct nss_ipv4_rule_create_msg *nircm)
+{
+	/*
+	 * Get the primary VLAN info and set in the rule.
+	 */
+	uint16_t vlan_tag = vlan_dev_vlan_id(dev);
+	uint16_t vlan_tpid = ntohs(vlan_dev_vlan_proto(dev));
+
+	nircm->vlan_primary_rule.egress_vlan_tag = (vlan_tpid << 16) | vlan_tag;
+	nircm->vlan_primary_rule.ingress_vlan_tag = NSS_NLUDP_ST_VLAN_ID_NOT_CONFIGURED;
+	nircm->vlan_secondary_rule.egress_vlan_tag = NSS_NLUDP_ST_VLAN_ID_NOT_CONFIGURED;
+	nircm->vlan_secondary_rule.ingress_vlan_tag = NSS_NLUDP_ST_VLAN_ID_NOT_CONFIGURED;
+}
+
+/*
+ * nss_nludp_st_ipv4_vlan_iface_config()
+ *	Configure the WAN interface as VLAN for IPv4 protocol.
+ */
+static int nss_nludp_st_ipv4_vlan_iface_config(struct net_device *dev, struct nss_ipv4_rule_create_msg *nircm)
+{
+	struct net_device *next_dev;
+	int ret;
+
+	next_dev = nss_nludp_st_vlan_next_dev_get_and_hold(dev);
+	if (!next_dev) {
+		nss_nl_warn("%px: Unable to get VLAN device's (%s) next dev\n", dev, dev->name);
+		return -ENODEV;
+	}
+
+	/*
+	 * Single VLAN, next_dev should be a physical device.
+	 * Copy the real device's number (eth0).
+	 */
+	nircm->conn_rule.return_interface_num = nss_cmn_get_interface_number_by_dev(next_dev);
+	if (nircm->conn_rule.return_interface_num < 0) {
+		nss_nl_warn("%px: Unable to get the NSS interface number of %s\n", dev, next_dev->name);
+		ret = -EINVAL;
+		goto fail;
+	}
+	dev_put(next_dev);
+
+	/*
+	 * Get the return IP address's MAC address.
+	 */
+	if (nss_nludp_st_get_macaddr_ipv4(nircm->tuple.return_ip, (uint8_t *)&nircm->conn_rule.return_mac)) {
+		nss_nl_warn("%px: Error in updating the return MAC Address\n", dev);
+		return -EINVAL;
+	}
+
+	/*
+	 * Get the primary VLAN info and set in the rule.
+	 */
+	nss_nludp_st_ipv4_set_vlan_tags(dev, nircm);
+	nircm->valid_flags |= NSS_IPV4_RULE_CREATE_VLAN_VALID;
+
+	ether_addr_copy((uint8_t *)nircm->conn_rule.flow_mac, dev->dev_addr);
+
+	/*
+	 * Success. Fall through for release resources
+	 */
+	nss_nl_info("%px: Speedtest VLAN WAN interface %s is configured\n", dev, dev->name);
+	return 0;
+fail:
+	dev_put(next_dev);
+	return ret;
+}
+
+/*
+ * nss_nludp_st_pppoe_get_chan_and_info()
+ *	Gets the PPPoE channel information.
+ */
+static inline bool nss_nludp_st_pppoe_get_chan_and_info(struct net_device *dev, struct ppp_channel **ppp_chan, struct pppoe_opt *info)
+{
+	int channel_count;
+	int channel_protocol;
+
+	channel_count = ppp_hold_channels(dev, ppp_chan, 1);
+	if (channel_count != 1) {
+		nss_nl_warn("%px: Unable to get the channel for device: %s\n", dev, dev->name);
+		return false;
+	}
+
+	channel_protocol = ppp_channel_get_protocol(ppp_chan[0]);
+	if (channel_protocol != PX_PROTO_OE) {
+		nss_nl_warn("%px: PPP channel protocol is not PPPoE for device: %s\n", dev, dev->name);
+		ppp_release_channels(ppp_chan, 1);
+		return false;
+	}
+
+	if (pppoe_channel_addressing_get(ppp_chan[0], info)) {
+		nss_nl_warn("%px: Unable to get the PPPoE session information for device: %s\n", dev, dev->name);
+		ppp_release_channels(ppp_chan, 1);
+		return false;
+	}
+
+	return true;
+}
+
+/*
+ * nss_nludp_st_ipv4_pppoe_iface_config()
+ *	Configure the WAN interface as PPPoE for IPv4 protocol.
+ */
+static int nss_nludp_st_ipv4_pppoe_iface_config(struct net_device *dev, struct nss_ipv4_rule_create_msg *nircm)
+{
+	struct pppoe_opt info;
+	struct ppp_channel *ppp_chan[1];
+	int ret = -EINVAL;
+
+	if (!nss_nludp_st_pppoe_get_chan_and_info(dev, ppp_chan, &info)) {
+		nss_nl_warn("%px: Unable to get PPPoE channel and info for device: %s\n", dev, dev->name);
+		return ret;
+	}
+
+	/*
+	 * Check if the next device is a VLAN (eth0-eth0.100-pppoe-wan
+	 */
+	if (is_vlan_dev(info.dev)) {
+		/*
+		 * Next device is a VLAN device (eth0.100).
+		 */
+		struct net_device *next_dev;
+
+		/*
+		 * Check if we have a single VLAN device.
+		 */
+		next_dev = nss_nludp_st_vlan_next_dev_get_and_hold(info.dev);
+		if (!next_dev) {
+			nss_nl_warn("%px: Unable to get PPPoE's VLAN device's (%s) next dev\n", dev, info.dev->name);
+			ret = -ENODEV;
+			goto fail;
+		}
+
+		/*
+		 * PPPoE + VLAN (eth0-eth0.100-pppoe-wan)
+		 * Copy the physical interface number (eth0)
+		 */
+		nircm->conn_rule.return_interface_num = nss_cmn_get_interface_number_by_dev(next_dev);
+		if (nircm->conn_rule.return_interface_num < 0) {
+			nss_nl_warn("%px: Unable to get the NSS interface number of %s\n", dev, next_dev->name);
+			dev_put(next_dev);
+			goto fail;
+		}
+		dev_put(next_dev);
+
+		/*
+		 * Get the primary VLAN info and set in the rule.
+		 */
+		nss_nludp_st_ipv4_set_vlan_tags(info.dev, nircm);
+		nircm->valid_flags |= NSS_IPV4_RULE_CREATE_VLAN_VALID;
+	} else {
+		/*
+		 * PPPoE interface can be created on linux bridge, OVS bridge and LAG devices.
+		 * udp_st doesn't support these hierarchies.
+		 */
+		if ((info.dev->priv_flags & (IFF_EBRIDGE | IFF_OPENVSWITCH))
+				|| ((info.dev->flags & IFF_MASTER) && (info.dev->priv_flags & IFF_BONDING))) {
+			nss_nl_warn("%px: PPPoE over bridge and LAG interfaces are not supported, dev: %s info.dev: %s\n",
+					dev, dev->name, info.dev->name);
+			goto fail;
+		}
+
+		/*
+		 * PPPoE only (eth0-pppoe-wan)
+		 * Copy the physical interface number (eth0)
+		 */
+		nircm->conn_rule.return_interface_num = nss_cmn_get_interface_number_by_dev(info.dev);
+		if (nircm->conn_rule.return_interface_num < 0) {
+			nss_nl_warn("%px: Unable to get the PPPoE's physical interface's (%s) NSS interface number\n",
+					dev, info.dev->name);
+			goto fail;
+		}
+	}
+
+	/*
+	 * For PPPoE connections, the other end's MAC address is PPPoE session's remote MAC address
+	 */
+	ether_addr_copy((uint8_t *)nircm->conn_rule.return_mac, info.pa.remote);
+	ether_addr_copy((uint8_t *)nircm->conn_rule.flow_mac, info.dev->dev_addr);
+
+	/*
+	 * Check if NSS has a valid dynamic interface number for PPPoE interface.
+	 * If there is not, NSS cannot handle PPPoE flows in fast path.
+	 */
+	nircm->pppoe_rule.return_if_num = nss_cmn_get_interface_number_by_dev(dev);
+	if (nircm->pppoe_rule.return_if_num < 0) {
+		nss_nl_warn("%px: Unable to get the PPPoE interfaces (%s) dynamic interface number\n", dev, dev->name);
+		goto fail;
+	}
+	nircm->pppoe_rule.return_if_exist = 1;
+	nircm->valid_flags |= NSS_IPV4_RULE_CREATE_PPPOE_VALID;
+
+	/*
+	 * Success. Fall through for release resources
+	 */
+	ret = 0;
+	nss_nl_info("%px: Speedtest PPPoE WAN interface %s is configured\n", dev, dev->name);
+fail:
+	dev_put(info.dev);
+	ppp_release_channels(ppp_chan, 1);
+	return ret;
+}
+
+/*
  * nss_nludp_st_create_ipv4_rule()
  *	Create a nss entry to accelerate the given IPv4 connection
  */
@@ -739,6 +1013,7 @@ static int nss_nludp_st_create_ipv4_rule(struct sk_buff *skb, struct nss_nludp_s
 	struct nss_ipv4_nexthop *nexthop;
 	struct sk_buff *resp;
 	nss_tx_status_t status;
+	int ret = 0;
 
 	nss_ctx = nss_ipv4_get_mgr();
 	if (!nss_ctx) {
@@ -797,7 +1072,6 @@ static int nss_nludp_st_create_ipv4_rule(struct sk_buff *skb, struct nss_nludp_s
 	 * Copy over the connection rules and set the CONN_VALID flag
 	 */
 	nircm->conn_rule.flow_interface_num = NSS_UDP_ST_INTERFACE;
-	memcpy(nircm->conn_rule.flow_mac, net_dev->dev_addr, 6);
 
 	/*
 	 * Set the MTU values of the flows.
@@ -806,25 +1080,49 @@ static int nss_nludp_st_create_ipv4_rule(struct sk_buff *skb, struct nss_nludp_s
 	nircm->conn_rule.return_mtu = net_dev->mtu;
 
 	/*
-	 * Special case: RAWIP, the destination address does not have MAC Addr.
-	 * So, set it to 0. Also append Core ID if the net device run in a different core.
+	 * Supported WAN interface hierarchies:
+	 *
+	 * rmnet <-> DUT (5G interface)
+	 * eth0-eth0.100 <-> DUT  (single VLAN)
+	 * eth0-pppoe-wan <-> DUT ( PPPoE only)
+	 * eth0-eth0.100-pppoe-wan <-> DUT (PPPoE over VLAN)
+	 * eth0 <-> DUT (simple physical interface)
 	 */
-	if (net_dev->type == ARPHRD_RAWIP) {
-#if !defined(NSS_NETLINK_UDP_ST_NO_RMNET_SUPPORT)
-		nircm->conn_rule.return_interface_num = nss_rmnet_rx_get_ifnum(net_dev);
-		memset(nircm->conn_rule.return_mac, 0, ETH_ALEN);
-#else
-		nss_nl_info("Error. no RAWIP support \n");
-		dev_put(net_dev);
-		return -EINVAL;
-#endif
-	} else {
-		nircm->conn_rule.return_interface_num = nss_cmn_get_interface_number_by_dev(net_dev);
-		if (nss_nludp_st_get_macaddr_ipv4(nircm->tuple.return_ip, (uint8_t *)&nircm->conn_rule.return_mac)) {
-			nss_nl_info("Error in Updating the Return MAC Address \n");
-			dev_put(net_dev);
-			return -EINVAL;
+	switch (net_dev->type) {
+	case ARPHRD_RAWIP:
+		ret = nss_nludp_st_ipv4_rawip_iface_config(net_dev, nircm);
+		break;
+
+	case ARPHRD_PPP:
+		ret = nss_nludp_st_ipv4_pppoe_iface_config(net_dev, nircm);
+		break;
+
+	case ARPHRD_ETHER:
+		/*
+		 * Bridge and LAG interfaces are not supported.
+		 */
+		if ((net_dev->priv_flags & (IFF_EBRIDGE | IFF_OPENVSWITCH))
+				|| ((net_dev->flags & IFF_MASTER) && (net_dev->priv_flags & IFF_BONDING))) {
+			nss_nl_warn("%px: Bridge and LAG interfaces are not supported, dev: %s\n", skb, net_dev->name);
+			ret = -EINVAL;
+			break;
 		}
+
+		if (is_vlan_dev(net_dev)) {
+			ret = nss_nludp_st_ipv4_vlan_iface_config(net_dev, nircm);
+		} else {
+			ret = nss_nludp_st_ipv4_eth_iface_config(net_dev, nircm);
+		}
+		break;
+	default:
+		nss_nl_warn("%px: unsupported speedtest interface: %s\n", skb, net_dev->name);
+		ret = -EINVAL;
+		break;
+	}
+
+
+	if (ret < 0) {
+		goto done;
 	}
 
 	nircm->valid_flags |= NSS_IPV4_RULE_CREATE_CONN_VALID;
@@ -833,15 +1131,15 @@ static int nss_nludp_st_create_ipv4_rule(struct sk_buff *skb, struct nss_nludp_s
 	nexthop->flow_nexthop = nircm->conn_rule.flow_interface_num;
 	nexthop->return_nexthop = nircm->conn_rule.return_interface_num;
 
-	nss_nl_info("flow_nexthop:%d return_nexthop:%d\n", nexthop->flow_nexthop, nexthop->return_nexthop);
+	nss_nl_info("%px: flow_nexthop:%d return_nexthop:%d\n", skb, nexthop->flow_nexthop, nexthop->return_nexthop);
 
 	status = nss_ipv4_tx(nss_ctx, &nim);
 	if (status != NSS_TX_SUCCESS) {
-		nss_nl_info("%px: Create IPv4 message failed %d\n", nss_ctx, status);
+		nss_nl_info("%px: Create IPv4 message failed %d\n", skb, status);
 	}
-
+done:
 	dev_put(net_dev);
-	return 0;
+	return ret;
 }
 
 /*
@@ -904,6 +1202,219 @@ static int nss_nludp_st_destroy_ipv6_rule(struct sk_buff *skb, struct nss_nludp_
 }
 
 /*
+ * nss_nludp_st_ipv6_rawip_iface_config()
+ *	Configure the WAN interface as RmNet for IPv6 protocol.
+ */
+static int nss_nludp_st_ipv6_rawip_iface_config(struct net_device *dev, struct nss_ipv6_rule_create_msg *nircm)
+{
+#ifdef NSS_NETLINK_UDP_ST_NO_RMNET_SUPPORT
+	nss_nl_warn("%px: RAWIP is disabled\n", dev);
+	return -EINVAL;
+#else
+	nircm->conn_rule.return_interface_num = nss_rmnet_rx_get_ifnum(dev);
+	memset(nircm->conn_rule.return_mac, 0, ETH_ALEN);
+	ether_addr_copy((uint8_t *)nircm->conn_rule.flow_mac, dev->dev_addr);
+	nss_nl_info("%px: Speedtest RmNet WAN interface %s is configured\n", dev, dev->name);
+	return 0;
+#endif
+}
+
+/*
+ * nss_nludp_st_ipv6_eth_iface_config()
+ *	Configure the WAN interface as Ethernet for IPv6 protocol.
+ */
+static int nss_nludp_st_ipv6_eth_iface_config(struct net_device *dev, struct nss_ipv6_rule_create_msg *nircm)
+{
+	if (nss_nludp_st_get_macaddr_ipv6(nircm->tuple.return_ip, (uint8_t *)&nircm->conn_rule.return_mac)) {
+		nss_nl_warn("%px: Error in updating the return MAC Address\n", dev);
+		return -EINVAL;
+	}
+	ether_addr_copy((uint8_t *)nircm->conn_rule.flow_mac, dev->dev_addr);
+	nircm->conn_rule.return_interface_num = nss_cmn_get_interface_number_by_dev(dev);
+	if (nircm->conn_rule.return_interface_num < 0) {
+		nss_nl_warn("%px: Unable to get the NSS interface number of %s\n", dev, dev->name);
+		return -EINVAL;
+	}
+	nss_nl_info("%px: Speedtest Ethernet WAN interface %s is configured\n", dev, dev->name);
+	return 0;
+}
+
+/*
+ * nss_nludp_st_ipv6_set_vlan_tags()
+ *	Sets the VLAN tags for IPv6 protocol.
+ */
+static void nss_nludp_st_ipv6_set_vlan_tags(struct net_device *dev, struct nss_ipv6_rule_create_msg *nircm)
+{
+	/*
+	 * Get the primary VLAN info and set in the rule.
+	 */
+	uint16_t vlan_tag = vlan_dev_vlan_id(dev);
+	uint16_t vlan_tpid = ntohs(vlan_dev_vlan_proto(dev));
+
+	nircm->vlan_primary_rule.egress_vlan_tag = (vlan_tpid << 16) | vlan_tag;
+	nircm->vlan_primary_rule.ingress_vlan_tag = NSS_NLUDP_ST_VLAN_ID_NOT_CONFIGURED;
+	nircm->vlan_secondary_rule.egress_vlan_tag = NSS_NLUDP_ST_VLAN_ID_NOT_CONFIGURED;
+	nircm->vlan_secondary_rule.ingress_vlan_tag = NSS_NLUDP_ST_VLAN_ID_NOT_CONFIGURED;
+}
+
+/*
+ * nss_nludp_st_ipv6_vlan_iface_config()
+ *	Configure the WAN interface as VLAN for IPv6 protocol.
+ */
+static int nss_nludp_st_ipv6_vlan_iface_config(struct net_device *dev, struct nss_ipv6_rule_create_msg *nircm)
+{
+	struct net_device *next_dev;
+	int ret;
+
+	next_dev = nss_nludp_st_vlan_next_dev_get_and_hold(dev);
+	if (!next_dev) {
+		nss_nl_warn("%px: Unable to get VLAN device's (%s) next dev\n", dev, dev->name);
+		return -ENODEV;
+	}
+
+	/*
+	 * Single VLAN, next_dev should be a physical device.
+	 * Copy the real device's number (eth0).
+	 */
+	nircm->conn_rule.return_interface_num = nss_cmn_get_interface_number_by_dev(next_dev);
+	if (nircm->conn_rule.return_interface_num < 0) {
+		nss_nl_warn("%px: Unable to get the NSS interface number of %s\n", dev, next_dev->name);
+		ret = -EINVAL;
+		goto fail;
+	}
+	dev_put(next_dev);
+
+	/*
+	 * Get the return IP address's MAC address.
+	 */
+	if (nss_nludp_st_get_macaddr_ipv6(nircm->tuple.return_ip, (uint8_t *)&nircm->conn_rule.return_mac)) {
+		nss_nl_warn("%px: Error in updating the return MAC Address\n", dev);
+		return -EINVAL;
+	}
+
+	/*
+	 * Get the primary VLAN info and set in the rule.
+	 */
+	nss_nludp_st_ipv6_set_vlan_tags(dev, nircm);
+	nircm->valid_flags |= NSS_IPV6_RULE_CREATE_VLAN_VALID;
+
+	ether_addr_copy((uint8_t *)nircm->conn_rule.flow_mac, dev->dev_addr);
+
+	/*
+	 * Success. Fall through for release resources
+	 */
+	nss_nl_info("%px: Speedtest VLAN WAN interface %s is configured\n", dev, dev->name);
+	return 0;
+fail:
+	dev_put(next_dev);
+	return ret;
+}
+
+/*
+ * nss_nludp_st_ipv6_pppoe_iface_config()
+ *	Configure the WAN interface as PPPoE for IPv6 protocol.
+ */
+static int nss_nludp_st_ipv6_pppoe_iface_config(struct net_device *dev, struct nss_ipv6_rule_create_msg *nircm)
+{
+	struct pppoe_opt info;
+	struct ppp_channel *ppp_chan[1];
+	int ret = -EINVAL;
+
+	if (!nss_nludp_st_pppoe_get_chan_and_info(dev, ppp_chan, &info)) {
+		nss_nl_warn("%px: Unable to get PPPoE channel and info for device: %s\n", dev, dev->name);
+		return ret;
+	}
+
+	/*
+	 * Check if the next device is a VLAN (eth0-eth0.100-pppoe-wan
+	 */
+	if (is_vlan_dev(info.dev)) {
+		/*
+		 * Next device is a VLAN device (eth0.100).
+		 */
+		struct net_device *next_dev;
+
+		/*
+		 * Check if we have a single VLAN device.
+		 */
+		next_dev = nss_nludp_st_vlan_next_dev_get_and_hold(info.dev);
+		if (!next_dev) {
+			nss_nl_warn("%px: Unable to get PPPoE's VLAN device's (%s) next dev\n", dev, info.dev->name);
+			ret = -ENODEV;
+			goto fail;
+		}
+
+		/*
+		 * PPPoE + VLAN (eth0-eth0.100-pppoe-wan)
+		 * Copy the physical interface number (eth0)
+		 */
+		nircm->conn_rule.return_interface_num = nss_cmn_get_interface_number_by_dev(next_dev);
+		if (nircm->conn_rule.return_interface_num < 0) {
+			nss_nl_warn("%px: Unable to get the NSS interface number of %s\n", dev, next_dev->name);
+			dev_put(next_dev);
+			goto fail;
+		}
+		dev_put(next_dev);
+
+		/*
+		 * Get the primary VLAN info and set in the rule.
+		 */
+		nss_nludp_st_ipv6_set_vlan_tags(info.dev, nircm);
+		nircm->valid_flags |= NSS_IPV4_RULE_CREATE_VLAN_VALID;
+	} else {
+		/*
+		 * PPPoE interface can be created on linux bridge, OVS bridge and LAG devices.
+		 * udp_st doesn't support these hierarchies.
+		 */
+		if ((info.dev->priv_flags & (IFF_EBRIDGE | IFF_OPENVSWITCH))
+				|| ((info.dev->flags & IFF_MASTER) && (info.dev->priv_flags & IFF_BONDING))) {
+			nss_nl_warn("%px: PPPoE over bridge and LAG interfaces are not supported, dev: %s info.dev: %s\n",
+					dev, dev->name, info.dev->name);
+			goto fail;
+		}
+
+		/*
+		 * PPPoE only (eth0-pppoe-wan)
+		 * Copy the physical interface number (eth0)
+		 */
+		nircm->conn_rule.return_interface_num = nss_cmn_get_interface_number_by_dev(info.dev);
+		if (nircm->conn_rule.return_interface_num < 0) {
+			nss_nl_warn("%px: Unable to get the PPPoE's physical interface's (%s) NSS interface number\n",
+					dev, info.dev->name);
+			goto fail;
+		}
+	}
+
+	/*
+	 * For PPPoE connections, the other end's MAC address is PPPoE session's remote MAC address
+	 */
+	ether_addr_copy((uint8_t *)nircm->conn_rule.return_mac, info.pa.remote);
+	ether_addr_copy((uint8_t *)nircm->conn_rule.flow_mac, info.dev->dev_addr);
+
+	/*
+	 * Check if NSS has a valid dynamic interface number for PPPoE interface.
+	 * If there is not, NSS cannot handle PPPoE flows in fast path.
+	 */
+	nircm->pppoe_rule.return_if_num = nss_cmn_get_interface_number_by_dev(dev);
+	if (nircm->pppoe_rule.return_if_num < 0) {
+		nss_nl_warn("%px: Unable to get the PPPoE interfaces (%s) dynamic interface number\n", dev, dev->name);
+		goto fail;
+	}
+	nircm->pppoe_rule.return_if_exist = 1;
+	nircm->valid_flags |= NSS_IPV6_RULE_CREATE_PPPOE_VALID;
+
+	/*
+	 * Success. Fall through for release resources
+	 */
+	ret = 0;
+	nss_nl_info("%px: Speedtest PPPoE WAN interface %s is configured\n", dev, dev->name);
+fail:
+	dev_put(info.dev);
+	ppp_release_channels(ppp_chan, 1);
+	return ret;
+}
+
+/*
  * nss_nludp_st_create_ipv6_rule()
  *	Create a nss entry to accelerate the given IPV6 connection
  */
@@ -916,6 +1427,7 @@ static int nss_nludp_st_create_ipv6_rule(struct sk_buff *skb, struct nss_nludp_s
 	struct nss_ipv6_nexthop *nexthop;
 	struct sk_buff *resp;
 	nss_tx_status_t status;
+	int ret = 0;
 
 	nss_ctx = nss_ipv6_get_mgr();
 	if (!nss_ctx) {
@@ -970,28 +1482,57 @@ static int nss_nludp_st_create_ipv6_rule(struct sk_buff *skb, struct nss_nludp_s
 	 * Copy over the connection rules and set CONN_VALID flag
 	 */
 	nircm->conn_rule.flow_interface_num = NSS_UDP_ST_INTERFACE;
-	memcpy(nircm->conn_rule.flow_mac, net_dev->dev_addr, 6);
 
 	/*
-	 * Special case: RAWIP, the destination address does not have MAC Addr.
-	 * So, set it to 0. Also append Core ID if the net device run in a different core.
+	 * Set the MTU values of the flows.
 	 */
-	if (net_dev->type == ARPHRD_RAWIP) {
-#if !defined(NSS_NETLINK_UDP_ST_NO_RMNET_SUPPORT)
-		nircm->conn_rule.return_interface_num = nss_rmnet_rx_get_ifnum(net_dev);
-		memset(nircm->conn_rule.return_mac, 0, ETH_ALEN);
-#else
-		nss_nl_info("Error. no RAWIP support \n");
-		dev_put(net_dev);
-		return -EINVAL;
-#endif
-	} else {
-		nircm->conn_rule.return_interface_num = nss_cmn_get_interface_number_by_dev(net_dev);
-		if (nss_nludp_st_get_macaddr_ipv6(nircm->tuple.return_ip, (uint8_t *)&nircm->conn_rule.return_mac)) {
-			nss_nl_info("Error in Updating the Return MAC Address \n");
-			dev_put(net_dev);
-			return -EINVAL;
+	nircm->conn_rule.flow_mtu = NSS_NLUDP_ST_MAX_MTU;
+	nircm->conn_rule.return_mtu = net_dev->mtu;
+
+	/*
+	 * Supported WAN interface hierarchies:
+	 *
+	 * rmnet <-> DUT (5G interface)
+	 * eth0-eth0.100 <-> DUT  (single VLAN)
+	 * eth0-pppoe-wan <-> DUT ( PPPoE only)
+	 * eth0-eth0.100-pppoe-wan <-> DUT (PPPoE over VLAN)
+	 * eth0 <-> DUT (simple physical interface)
+	 */
+	switch (net_dev->type) {
+	case ARPHRD_RAWIP:
+		ret = nss_nludp_st_ipv6_rawip_iface_config(net_dev, nircm);
+		break;
+
+	case ARPHRD_PPP:
+		ret = nss_nludp_st_ipv6_pppoe_iface_config(net_dev, nircm);
+		break;
+
+	case ARPHRD_ETHER:
+		/*
+		 * Bridge and LAG interfaces are not supported.
+		 */
+		if ((net_dev->priv_flags & (IFF_EBRIDGE | IFF_OPENVSWITCH))
+				|| ((net_dev->flags & IFF_MASTER) && (net_dev->priv_flags & IFF_BONDING))) {
+			nss_nl_warn("%px: Bridge and LAG interfaces are not supported, dev: %s\n", skb, net_dev->name);
+			ret = -EINVAL;
+			break;
 		}
+
+		if (is_vlan_dev(net_dev)) {
+			ret = nss_nludp_st_ipv6_vlan_iface_config(net_dev, nircm);
+		} else {
+			ret = nss_nludp_st_ipv6_eth_iface_config(net_dev, nircm);
+		}
+		break;
+
+	default:
+		nss_nl_warn("%px: unsupported speedtest interface: %s\n", skb, net_dev->name);
+		ret = -EINVAL;
+		break;
+	}
+
+	if (ret < 0) {
+		goto done;
 	}
 
 	nircm->valid_flags |= NSS_IPV6_RULE_CREATE_CONN_VALID;
@@ -1005,11 +1546,10 @@ static int nss_nludp_st_create_ipv6_rule(struct sk_buff *skb, struct nss_nludp_s
 	status = nss_ipv6_tx(nss_ctx, &nim);
 	if (status != NSS_TX_SUCCESS) {
 		nss_nl_info("%px: Create IPv6 message failed %d\n", nss_ctx, status);
-		return -EPERM;
 	}
-
+done:
 	dev_put(net_dev);
-	return 0;
+	return ret;
 }
 
 /*
