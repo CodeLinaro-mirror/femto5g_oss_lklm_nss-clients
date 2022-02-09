@@ -1,9 +1,12 @@
 /*
  **************************************************************************
  * Copyright (c) 2016-2021, The Linux Foundation. All rights reserved.
+ * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
  * above copyright notice and this permission notice appear in all copies.
+ *
  * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
  * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
  * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
@@ -1017,44 +1020,45 @@ int nss_bridge_mgr_register_br(struct net_device *dev)
 
 	b_pvt->dev = dev;
 
-	ifnum = nss_dynamic_interface_alloc_node(NSS_DYNAMIC_INTERFACE_TYPE_BRIDGE);
-	if (ifnum < 0) {
-		nss_bridge_mgr_warn("%px: failed to alloc bridge di\n", b_pvt);
-		nss_bridge_mgr_delete_instance(b_pvt);
-		return -EFAULT;
-	}
-
-	if (!nss_bridge_register(ifnum, dev, NULL, NULL, 0, b_pvt)) {
-		nss_bridge_mgr_warn("%px: failed to register bridge di to NSS\n", b_pvt);
-		goto fail;
-	}
-
 #if defined(NSS_BRIDGE_MGR_PPE_SUPPORT)
 	err = ppe_vsi_alloc(NSS_BRIDGE_MGR_SWITCH_ID, &vsi_id);
 	if (err) {
 		nss_bridge_mgr_warn("%px: failed to alloc bridge vsi, error = %d\n", b_pvt, err);
-		goto fail_1;
+		goto fail;
 	}
 
 	b_pvt->vsi = vsi_id;
+#endif
 
+	ifnum = nss_dynamic_interface_alloc_node(NSS_DYNAMIC_INTERFACE_TYPE_BRIDGE);
+	if (ifnum < 0) {
+		nss_bridge_mgr_warn("%px: failed to alloc bridge di\n", b_pvt);
+		goto fail_1;
+	}
+
+	if (!nss_bridge_register(ifnum, dev, NULL, NULL, 0, b_pvt)) {
+		nss_bridge_mgr_warn("%px: failed to register bridge di to NSS\n", b_pvt);
+		goto fail_2;
+	}
+
+#if defined(NSS_BRIDGE_MGR_PPE_SUPPORT)
 	err = nss_bridge_tx_vsi_assign_msg(ifnum, vsi_id);
 	if (err != NSS_TX_SUCCESS) {
 		nss_bridge_mgr_warn("%px: failed to assign vsi msg, error = %d\n", b_pvt, err);
-		goto fail_2;
+		goto fail_3;
 	}
 #endif
 
 	err = nss_bridge_tx_set_mac_addr_msg(ifnum, dev->dev_addr);
 	if (err != NSS_TX_SUCCESS) {
 		nss_bridge_mgr_warn("%px: failed to set mac_addr msg, error = %d\n", b_pvt, err);
-		goto fail_3;
+		goto fail_4;
 	}
 
 	err = nss_bridge_tx_set_mtu_msg(ifnum, dev->mtu);
 	if (err != NSS_TX_SUCCESS) {
 		nss_bridge_mgr_warn("%px: failed to set mtu msg, error = %d\n", b_pvt, err);
-		goto fail_3;
+		goto fail_4;
 	}
 
 	/*
@@ -1080,25 +1084,29 @@ int nss_bridge_mgr_register_br(struct net_device *dev)
 #endif
 	return 0;
 
-fail_3:
+fail_4:
 #if defined(NSS_BRIDGE_MGR_PPE_SUPPORT)
 	if (nss_bridge_tx_vsi_unassign_msg(ifnum, vsi_id) != NSS_TX_SUCCESS) {
 		nss_bridge_mgr_warn("%px: failed to unassign vsi\n", b_pvt);
 	}
-
-fail_2:
-	ppe_vsi_free(NSS_BRIDGE_MGR_SWITCH_ID, vsi_id);
-
-fail_1:
+fail_3:
 #endif
+
 	nss_bridge_unregister(ifnum);
 
-fail:
+fail_2:
 	if (nss_dynamic_interface_dealloc_node(ifnum, NSS_DYNAMIC_INTERFACE_TYPE_BRIDGE) != NSS_TX_SUCCESS) {
 		nss_bridge_mgr_warn("%px: failed to dealloc bridge di\n", b_pvt);
 	}
 
+fail_1:
+#if defined(NSS_BRIDGE_MGR_PPE_SUPPORT)
+	ppe_vsi_free(NSS_BRIDGE_MGR_SWITCH_ID, vsi_id);
+fail:
+#endif
+
 	nss_bridge_mgr_delete_instance(b_pvt);
+
 	return -EFAULT;
 }
 
