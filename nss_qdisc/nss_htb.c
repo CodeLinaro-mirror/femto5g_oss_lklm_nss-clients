@@ -1,9 +1,13 @@
 /*
  **************************************************************************
  * Copyright (c) 2014-2017, 2019-2021, The Linux Foundation. All rights reserved.
+ *
+ * Copyright (c) 2022, Qualcomm Innovation Center, Inc. All rights reserved.
+ *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
  * above copyright notice and this permission notice appear in all copies.
+ *
  * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
  * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
  * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
@@ -520,10 +524,12 @@ static int nss_htb_delete_class(struct Qdisc *sch, unsigned long arg)
 	int refcnt;
 
 	/*
-	 * If the class still has child nodes, then we do not
+	 * If the class still has child nodes or qdiscs, then we do not
 	 * support deleting it.
 	 */
-	if (cl->children) {
+	if ((cl->children) || (cl->qdisc != &noop_qdisc)) {
+		nss_qdisc_warning("Cannot delete htb class %x with child nodes "
+				  "or qdisc attached\n", cl->nq.qos_tag);
 		return -EBUSY;
 	}
 
@@ -554,16 +560,21 @@ static int nss_htb_delete_class(struct Qdisc *sch, unsigned long arg)
 	}
 
 	sch_tree_lock(sch);
-	qdisc_reset(cl->qdisc);
 	qdisc_class_hash_remove(&q->clhash, &cl->sch_common);
 
 	/*
 	 * If we are root class, we dont have to update our parent.
 	 * We simply deduct refcnt and return.
+	 * For 5.4 and above kernels, calling nss_htb_destroy_class
+	 * explicitly as there is no put_class which would have called
+	 * nss_htb_destroy_class when refcnt becomes zero.
 	 */
 	if (!cl->parent) {
 		refcnt = nss_qdisc_atomic_sub_return(&cl->nq);
 		sch_tree_unlock(sch);
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 14, 0))
+		nss_htb_destroy_class(sch, cl);
+#endif
 		return 0;
 	}
 
@@ -582,6 +593,14 @@ static int nss_htb_delete_class(struct Qdisc *sch, unsigned long arg)
 	refcnt = nss_qdisc_atomic_sub_return(&cl->nq);
 	sch_tree_unlock(sch);
 
+	/*
+	 * For 5.4 and above kernels, calling nss_htb_destroy_class
+	 * explicitly as there is no put_class which would have called
+	 * nss_htb_destroy_class when refcnt becomes zero.
+	 */
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 14, 0))
+	nss_htb_destroy_class(sch, cl);
+#endif
 	return 0;
 }
 

@@ -1,9 +1,13 @@
 /*
  **************************************************************************
  * Copyright (c) 2014-2017, 2019-2021, The Linux Foundation. All rights reserved.
+ *
+ * Copyright (c) 2022, Qualcomm Innovation Center, Inc. All rights reserved.
+ *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
  * above copyright notice and this permission notice appear in all copies.
+ *
  * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
  * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
  * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
@@ -404,11 +408,14 @@ static int nss_wrr_delete_class(struct Qdisc *sch, unsigned long arg)
 	int refcnt;
 
 	/*
-	 * Since all classes are leaf nodes in our case, we dont have to make
-	 * that check.
+	 * If the class is a root class or has a child qdisc attached
+	 * we do not support deleting it.
 	 */
-	if (cl == &q->root)
+	if ((cl == &q->root) || (cl->qdisc != &noop_qdisc)) {
+		nss_qdisc_warning("Cannot delete wrr class %x as it is the "
+				  "root class or has a child qdisc attached\n", cl->nq.qos_tag);
 		return -EBUSY;
+	}
 
 	/*
 	 * The message to NSS should be sent to the parent of this class
@@ -422,16 +429,24 @@ static int nss_wrr_delete_class(struct Qdisc *sch, unsigned long arg)
 	}
 
 	sch_tree_lock(sch);
-	qdisc_reset(cl->qdisc);
 	qdisc_class_hash_remove(&q->clhash, &cl->cl_common);
 
 	refcnt = nss_qdisc_atomic_sub_return(&cl->nq);
 
 	sch_tree_unlock(sch);
+
+	/*
+	 * For 5.4 and above kernels, calling nss_htb_destroy_class
+	 * explicitly as there is no put_class which would have called
+	 * nss_wrr_destroy_class when refcnt becomes zero.
+	 */
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(4, 14, 0))
+	nss_wrr_destroy_class(sch, cl);
+#else
 	if (!refcnt) {
 		nss_qdisc_error("Reference count should not be zero for class %px\n", cl);
 	}
-
+#endif
 	return 0;
 }
 
