@@ -1,9 +1,12 @@
 /*
  **************************************************************************
  * Copyright (c) 2015-2016,2018-2021 The Linux Foundation. All rights reserved.
+ * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
  * above copyright notice and this permission notice appear in all copies.
+ *
  * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
  * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
  * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
@@ -617,6 +620,8 @@ static int nss_nldtls_create_ipv4_rule_entry(struct net_device *dtls_dev, struct
 
 	memcpy(&ipv4.src_mac[0], &nl_rule->msg.create.gmac_ifmac[0], sizeof(ipv4.src_mac));
 
+	dev_put(ndev);
+
 	/*
 	 * Create an ipv4 rule entry
 	 */
@@ -670,6 +675,8 @@ static int nss_nldtls_create_ipv6_rule_entry(struct net_device *dtls_dev, struct
 	ipv6.out_vlan_tag[0] = NSS_NLDTLS_VLAN_INVALID;
 
 	memcpy(&ipv6.src_mac[0], &nl_rule->msg.create.gmac_ifmac[0], sizeof(ipv6.src_mac));
+
+	dev_put(ndev);
 
 	/*
 	 * Create an ipv6 rule entry
@@ -879,6 +886,7 @@ static int nss_nldtls_ops_update_config(struct sk_buff *skb, struct genl_info *i
 	key_len = nl_rule->msg.update_config.config_update.crypto.cipher_key.len;
 	if (key_len > NSS_NLDTLS_CIPHER_KEY_MAX) {
 		nss_nl_error("Invalid cipher length: %u\n", key_len);
+		dev_put(dev);
 		return -EINVAL;
 	}
 
@@ -886,6 +894,7 @@ static int nss_nldtls_ops_update_config(struct sk_buff *skb, struct genl_info *i
 	key_len = nl_rule->msg.update_config.config_update.crypto.auth_key.len;
 	if (key_len > NSS_NLDTLS_AUTH_KEY_MAX) {
 		nss_nl_error("Invalid authentication length: %u\n", key_len);
+		dev_put(dev);
 		return -EINVAL;
 	}
 
@@ -893,6 +902,7 @@ static int nss_nldtls_ops_update_config(struct sk_buff *skb, struct genl_info *i
 	key_len = nl_rule->msg.update_config.config_update.crypto.nonce.len;
 	if (key_len > NSS_NLDTLS_NONCE_SIZE_MAX) {
 		nss_nl_error("Invalid nonce length: %u\n", key_len);
+		dev_put(dev);
 		return -EINVAL;
 	}
 
