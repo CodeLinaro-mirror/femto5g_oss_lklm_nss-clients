@@ -68,9 +68,9 @@ static struct ecm_classifier_mscs_callbacks nss_mscs_ecm = {
 
 /*
  * nss_emesh_ecm
- * 	Register EMESH client callback with ECM EMSH classifier to update peer mesh latency parameters.
+ * 	Register EMESH client callback with ECM EMSH-SAWF classifier to update peer mesh latency parameters.
  */
-static struct ecm_classifier_emesh_callbacks nss_emesh_ecm = {
+static struct ecm_classifier_emesh_sawf_callbacks nss_emesh_ecm = {
 	    .update_peer_mesh_latency_params = qca_mesh_latency_update_peer_parameter,
 };
 

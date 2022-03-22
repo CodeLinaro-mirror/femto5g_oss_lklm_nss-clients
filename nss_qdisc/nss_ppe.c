@@ -1,6 +1,8 @@
 /*
  **************************************************************************
  * Copyright (c) 2017-2020, The Linux Foundation. All rights reserved.
+ *
+ * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
  * above copyright notice and this permission notice appear in all copies.
@@ -126,7 +128,7 @@ static struct nss_ppe_res *nss_ppe_res_entries_alloc(uint32_t port, nss_ppe_res_
 
 	spin_lock_bh(&ppe_port->lock);
 	for (i = max; i > 0; i--) {
-		res = kzalloc(sizeof(struct nss_ppe_res), GFP_KERNEL);
+		res = kzalloc(sizeof(struct nss_ppe_res), GFP_ATOMIC);
 		if (!res) {
 			nss_qdisc_error("Free queue list allocation failed for port %u\n", port);
 			goto fail;
