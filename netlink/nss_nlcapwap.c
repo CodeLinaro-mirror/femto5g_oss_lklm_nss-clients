@@ -1,9 +1,12 @@
 /*
  **************************************************************************
  * Copyright (c) 2015-2016,2018-2020 The Linux Foundation. All rights reserved.
+ * Copyright (c) 2022, Qualcomm Innovation Center, Inc. All rights reserved.
+ *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
  * above copyright notice and this permission notice appear in all copies.
+ *
  * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
  * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
  * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
@@ -598,6 +601,7 @@ static void nss_nlcapwap_create_tun_ipv4_config(struct nss_nlcapwap_rule *nl_rul
 	}
 
 	capwap_rule->enabled_features = features;
+	capwap_rule->outer_sgt_value = nl_rule->msg.create.rule.outer_sgt_value;
 
 	/*
 	 * Configure IPv4 rule
