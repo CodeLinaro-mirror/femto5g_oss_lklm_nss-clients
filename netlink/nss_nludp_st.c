@@ -28,6 +28,9 @@
 #include <linux/netlink.h>
 #include <linux/version.h>
 #include <linux/vmalloc.h>
+#include <linux/timekeeping.h>
+#include <linux/timer.h>
+#include <linux/jiffies.h>
 
 #include <net/genetlink.h>
 #include <net/sock.h>
@@ -55,6 +58,8 @@ static int nss_nludp_st_ops_stop(struct sk_buff *skb, struct genl_info *info);
 static int nss_nludp_st_ops_start(struct sk_buff *skb, struct genl_info *info);
 static int nss_nludp_st_ops_tx_destroy(struct sk_buff *skb, struct genl_info *info);
 static int nss_nludp_st_ops_tx_create(struct sk_buff *skb, struct genl_info *info);
+static int nss_nludp_st_ops_tx_update_rate(struct sk_buff *skb, struct genl_info *info);
+static int nss_nludp_st_ops_rx_mode_set(struct sk_buff *skb, struct genl_info *info);
 static int nss_nludp_st_ops_reset_stats(struct sk_buff *skb, struct genl_info *info);
 
 /*
@@ -74,6 +79,8 @@ static struct genl_ops nss_nludp_st_ops[] = {
 	{.cmd = NSS_UDP_ST_STOP_MSG, .doit = nss_nludp_st_ops_stop,},
 	{.cmd = NSS_UDP_ST_TX_CREATE_MSG, .doit = nss_nludp_st_ops_tx_create,},
 	{.cmd = NSS_UDP_ST_TX_DESTROY_MSG, .doit = nss_nludp_st_ops_tx_destroy,},
+	{.cmd = NSS_UDP_ST_TX_UPDATE_RATE_MSG, .doit = nss_nludp_st_ops_tx_update_rate,},
+	{.cmd = NSS_UDP_ST_RX_MODE_SET_MSG, .doit = nss_nludp_st_ops_rx_mode_set,},
 	{.cmd = NSS_UDP_ST_RESET_STATS_MSG, .doit = nss_nludp_st_ops_reset_stats,},
 };
 
@@ -96,6 +103,153 @@ static struct genl_family nss_nludp_st_family = {
 	.mcgrps = nss_nludp_st_mcgrp,
 	.n_mcgrps = ARRAY_SIZE(nss_nludp_st_mcgrp)
 };
+
+/*
+ * nss_nludp_st_private
+ *	Global structure to handle time sync.
+ */
+struct nss_nludp_st_private {
+	struct timer_list time_sync_timer;		/* Timer to sync linux and nss time */
+	struct timer_list test_duration_timer;		/* Timer to keep track of test duration */
+	atomic_t disable_time_sync_timer;		/* Flag to disabel time sync timer */
+	struct work_struct work;			/* Work struct to send time to linux */
+	enum nss_udp_st_mode mode;			/* UDP_ST test mode(default or timestamp) */
+	enum nss_udp_st_test_types type;		/* UDP_ST type(RX or TX) */
+} global;
+
+/*
+ * nss_nludp_st_time_sync()
+ *	Sync linux time to NSS FW.
+ */
+static void nss_nludp_st_time_sync(struct work_struct *work)
+{
+	struct nss_udp_st_msg num;
+	nss_tx_status_t status = NSS_TX_SUCCESS;
+	struct nss_ctx_instance *nss_ctx = nss_udp_st_get_mgr();
+	if (!nss_ctx) {
+		nss_nl_info("Couldn't get udp_st ctx\n");
+		return;
+	}
+
+	memset(&num, 0, sizeof(struct nss_udp_st_msg));
+	nss_udp_st_msg_init(&num,				/* udp_st message */
+			NSS_UDP_ST_INTERFACE,			/* interface number */
+			NSS_UDP_ST_TIME_SYNC_MSG,		/* Time sync respomse message*/
+			sizeof(struct nss_udp_st_time_sync),	/* message size */
+			NULL,					/* response callback */
+			NULL);					/* app context */
+
+	/*
+	 * Get epoch time and test type.
+	 */
+	num.msg.time.time = ktime_get_real_ns();
+	num.msg.time.type = global.type;
+	status = nss_udp_st_tx(nss_ctx, &num);
+	if (status != NSS_TX_SUCCESS) {
+		nss_nl_info("%px: Failed to sync time", nss_ctx);
+	}
+}
+
+/*
+ * nss_nludp_st_time_sync_timer_cb
+ *	Time Sync timer callback handler.
+ */
+#if (LINUX_VERSION_CODE < KERNEL_VERSION(4, 15, 0))
+static void nss_nludp_st_time_sync_timer_cb(unsigned long data)
+#else
+static void nss_nludp_st_time_sync_timer_cb(struct timer_list *t)
+#endif
+{
+	unsigned long next_timer_jiffies;
+#if (LINUX_VERSION_CODE < KERNEL_VERSION(4, 15, 0))
+	struct nss_nludp_st_private *priv = (struct nss_nludp_st_private *)data;
+#else
+	struct nss_nludp_st_private *priv = from_timer(priv, t, time_sync_timer);
+#endif
+	/*
+	 * Check if stop is called or test duration is over.
+	 */
+	if (atomic_read(&priv->disable_time_sync_timer)) {
+		return;
+	}
+
+	/*
+	 * Send current time to nss-fw.
+	 */
+	schedule_work(&priv->work);
+
+	/*
+	 * Re-attach the timer
+	 */
+	next_timer_jiffies = jiffies + msecs_to_jiffies(NSS_UDP_ST_TIME_SYNC_FREQ * 1e3);
+	mod_timer(&priv->time_sync_timer, next_timer_jiffies);
+}
+
+/*
+ * nss_nludp_st_test_duration_timer_cb
+ *	Test duration timer callback handler.
+ */
+#if (LINUX_VERSION_CODE < KERNEL_VERSION(4, 15, 0))
+static void nss_nludp_st_test_duration_timer_cb(unsigned long data)
+#else
+static void nss_nludp_st_test_duration_timer_cb(struct timer_list *t)
+#endif
+{
+#if (LINUX_VERSION_CODE < KERNEL_VERSION(4, 15, 0))
+	struct nss_nludp_st_private *priv = (struct nss_nludp_st_private *)data;
+#else
+	struct nss_nludp_st_private *priv = from_timer(priv, t, test_duration_timer);
+#endif
+	atomic_set(&priv->disable_time_sync_timer, 1);
+}
+
+
+
+/*
+ * nss_nludp_st_process_resp_timestamp
+ *	Handle NSS-FW -> HLOS response in timestamp mode.
+ */
+static void nss_nludp_st_process_resp_timestamp(struct nss_udp_st_msg *num)
+{
+	unsigned long test_duration_jiffies, next_timer_jiffies;
+	switch (num->cm.type) {
+		case NSS_UDP_ST_START_MSG:
+			global.type = num->msg.start.type;
+
+			/*
+			 * Start the time syn timer.
+			 */
+			atomic_set(&global.disable_time_sync_timer, 0);
+			next_timer_jiffies = jiffies + msecs_to_jiffies(NSS_UDP_ST_TIME_SYNC_FREQ * 1e3);
+			mod_timer(&global.time_sync_timer, next_timer_jiffies);
+
+			/*
+			 * Start the test duration timer.
+			 */
+			test_duration_jiffies = jiffies + msecs_to_jiffies(NSS_UDP_ST_DURATION_MAX * 1e3);
+			mod_timer(&global.test_duration_timer, test_duration_jiffies);
+			break;
+
+		case NSS_UDP_ST_STOP_MSG:
+			/*
+			 * Update time sync timer disable flag and delete test duration timer.
+			 */
+			atomic_set(&global.disable_time_sync_timer, 1);
+			del_timer(&global.test_duration_timer);
+			break;
+
+		case NSS_UDP_ST_RESET_STATS_MSG:
+			/*
+			 * Reset the test duration timer.
+			 */
+			test_duration_jiffies = jiffies + msecs_to_jiffies(NSS_UDP_ST_DURATION_MAX * 1e3);
+			mod_timer(&global.test_duration_timer, test_duration_jiffies);
+			break;
+
+		default:
+			break;
+	}
+}
 
 /*
  * nss_nludp_st_process_resp()
@@ -126,6 +280,10 @@ static void nss_nludp_st_process_resp(void *app_data, struct nss_udp_st_msg *num
 	memcpy(nl_num, num, sizeof(struct nss_udp_st_msg));
 
 	nss_nl_ucast_resp(resp);
+
+	if ((global.mode == NSS_UDP_ST_MODE_TIMESTAMP) && (num->cm.response == NSS_CMN_RESPONSE_ACK)) {
+		nss_nludp_st_process_resp_timestamp(num);
+	}
 }
 
 /*
@@ -254,6 +412,139 @@ static int nss_nludp_st_ops_start(struct sk_buff *skb, struct genl_info *info)
 	return 0;
 }
 
+/*
+ * nss_nludp_st_ops_tx_update_rate
+ *	Update transmit rate.
+ */
+static int nss_nludp_st_ops_tx_update_rate(struct sk_buff *skb, struct genl_info *info)
+{
+	struct nss_nludp_st_rule *nl_rule;
+	struct nss_nlcmn *nl_cmn;
+	struct nss_ctx_instance *nss_ctx;
+	struct nss_udp_st_msg num;
+	struct sk_buff *resp;
+	nss_tx_status_t status;
+
+	/*
+	 * Extract the message payload
+	 */
+	nl_cmn = nss_nl_get_msg(&nss_nludp_st_family, info, NSS_UDP_ST_TX_UPDATE_RATE_MSG);
+	if (!nl_cmn) {
+		nss_nl_error("%px: Unable to extract udp_st stop data\n", skb);
+		return -EINVAL;
+	}
+
+	/*
+	 * Message validation required before accepting the configuration
+	 */
+	nl_rule = container_of(nl_cmn, struct nss_nludp_st_rule, cm);
+
+	/*
+	 * copy the NL message for response
+	 */
+	resp = nss_nl_copy_msg(skb);
+	if (!resp) {
+		nss_nl_error("%p:unable to save response data from NL buffer\n", nl_rule);
+		return -ENOMEM;
+	}
+
+	nss_ctx = nss_udp_st_get_mgr();
+	if (!nss_ctx) {
+		nss_nl_info("Couldn't get udp_st ctx\n");
+		return -EPERM;
+	}
+
+	memset(&num, 0, sizeof(struct nss_udp_st_msg));
+	nss_udp_st_msg_init(&num,				/* udp_st message */
+			NSS_UDP_ST_INTERFACE,			/* interface number */
+			NSS_UDP_ST_TX_UPDATE_RATE_MSG,		/* rule */
+			sizeof(struct nss_udp_st_tx_update_rate),	/* message size */
+			nss_nludp_st_process_resp,		/* response callback */
+			(void *)resp);				/* app context */
+
+	memcpy(&num.msg.update_rate, &nl_rule->num.msg.update_rate, sizeof(struct nss_udp_st_tx_update_rate));
+
+	status = nss_udp_st_tx_sync(nss_ctx, &num);
+	if (status != NSS_TX_SUCCESS) {
+		nss_nl_info("%px: Create udp_st message failed %d\n", nss_ctx, status);
+		return -EBADMSG;
+	}
+
+	return 0;
+}
+
+/*
+ * nss_nludp_st_ops_rx_mode_set
+ *	Set Rx mode.
+ */
+static int nss_nludp_st_ops_rx_mode_set(struct sk_buff *skb, struct genl_info *info)
+{
+	struct nss_nludp_st_rule *nl_rule;
+	struct nss_nlcmn *nl_cmn;
+	struct nss_ctx_instance *nss_ctx;
+	struct nss_udp_st_msg num;
+	struct sk_buff *resp;
+	nss_tx_status_t status;
+
+	/*
+	 * Extract the message payload
+	 */
+	nl_cmn = nss_nl_get_msg(&nss_nludp_st_family, info, NSS_UDP_ST_RX_MODE_SET_MSG);
+	if (!nl_cmn) {
+		nss_nl_error("%px: Unable to extract udp_st stop data\n", skb);
+		return -EINVAL;
+	}
+
+	/*
+	 * Message validation required before accepting the configuration
+	 */
+	nl_rule = container_of(nl_cmn, struct nss_nludp_st_rule, cm);
+
+	/*
+	 * copy the NL message for response
+	 */
+	resp = nss_nl_copy_msg(skb);
+	if (!resp) {
+		nss_nl_error("%p:unable to save response data from NL buffer\n", nl_rule);
+		return -ENOMEM;
+	}
+
+	nss_ctx = nss_udp_st_get_mgr();
+	if (!nss_ctx) {
+		nss_nl_info("Couldn't get udp_st ctx\n");
+		return -EPERM;
+	}
+
+
+	memset(&num, 0, sizeof(struct nss_udp_st_msg));
+	nss_udp_st_msg_init(&num,				/* udp_st message */
+			NSS_UDP_ST_INTERFACE,			/* interface number */
+			NSS_UDP_ST_RX_MODE_SET_MSG,			/* rule */
+			sizeof(struct nss_udp_st_rx_mode),	/* message size */
+			nss_nludp_st_process_resp,		/* response callback */
+			(void *)resp);				/* app context */
+
+	memcpy(&num.msg.mode, &nl_rule->num.msg.mode, sizeof(struct nss_udp_st_rx_mode));
+
+	if (num.msg.mode.mode == NSS_UDP_ST_MODE_DEFAULT) {
+		global.mode = NSS_UDP_ST_MODE_DEFAULT;
+	} else {
+		global.mode = NSS_UDP_ST_MODE_TIMESTAMP;
+
+		/*
+		 * Get the linux epoch time.
+		 */
+		num.msg.mode.timestamp = ktime_get_real_ns();
+	}
+
+	status = nss_udp_st_tx_sync(nss_ctx, &num);
+	if (status != NSS_TX_SUCCESS) {
+		nss_nl_info("%px: Create udp_st message failed %d\n", nss_ctx, status);
+		return -EBADMSG;
+	}
+
+	return 0;
+}
 /*
  * nss_nludp_st_ops_reset_stats
  *	Resets UDP speed test statistics.
@@ -429,6 +720,17 @@ static int nss_nludp_st_ops_tx_create(struct sk_buff *skb, struct genl_info *inf
 			(void *)resp);				/* app context */
 
 	memcpy(&num.msg.create, &nl_rule->num.msg.create, sizeof(struct nss_udp_st_tx_create));
+
+	if (num.msg.create.mode == NSS_UDP_ST_MODE_DEFAULT) {
+		global.mode = NSS_UDP_ST_MODE_DEFAULT;
+	} else {
+		global.mode = NSS_UDP_ST_MODE_TIMESTAMP;
+
+		/*
+		 * Get the linux epoch time.
+		 */
+		num.msg.create.timestamp = ktime_get_real_ns();
+	}
 
 	status = nss_udp_st_tx_sync(nss_ctx, &num);
 	if (status != NSS_TX_SUCCESS) {
@@ -1666,8 +1968,7 @@ static int nss_nludp_st_ops_uncfg_rule(struct sk_buff *skb, struct genl_info *in
 	nl_rule = container_of(nl_cm, struct nss_nludp_st_rule, cm);
 
 	/*
-	 * Unconfigure udp_st only for the transmit node.
-	 * It is sent for received node to just get an ACK for this uncfg rule.
+	 * Unconfigure udp_st node in NSS-FW
 	 */
 	ret = nss_nludp_st_uncfg_udp_st_rule(skb, &nl_rule->num.msg.uncfg);
 	if (ret < 0) {
@@ -1696,9 +1997,7 @@ fail:
 	/*
 	 * num.msg.cfg and num.msg.uncfg are of same type, struct nss_udp_st_cfg
 	 */
-	if (nl_rule->num.msg.uncfg.type == NSS_UDP_ST_TEST_TX) {
-		nss_nludp_st_cfg_udp_st_rule(skb, &nl_rule->num.msg.uncfg);
-	}
+	nss_nludp_st_cfg_udp_st_rule(skb, &nl_rule->num.msg.uncfg);
 	return -EAGAIN;
 }
 
@@ -1727,8 +2026,7 @@ static int nss_nludp_st_ops_cfg_rule(struct sk_buff *skb, struct genl_info *info
 	nl_rule = container_of(nl_cm, struct nss_nludp_st_rule, cm);
 
 	/*
-	 * Configures udp_st only for the transmit node.
-	 * It is sent for received node to just get an ACK for this cfg rule.
+	 * Configure udp_st node in NSS-FW.
 	 */
 	ret = nss_nludp_st_cfg_udp_st_rule(skb, &nl_rule->num.msg.cfg);
 	if (ret < 0) {
@@ -1757,10 +2055,30 @@ fail:
 	/*
 	 * num.msg.cfg and num.msg.uncfg are of same type, struct nss_udp_st_cfg
 	 */
-	if (nl_rule->num.msg.cfg.type == NSS_UDP_ST_TEST_TX) {
-		nss_nludp_st_uncfg_udp_st_rule(skb, &nl_rule->num.msg.cfg);
-	}
+	nss_nludp_st_uncfg_udp_st_rule(skb, &nl_rule->num.msg.cfg);
 	return -EAGAIN;
+}
+
+/*
+ * nss_nludp_private_init
+ *	Function to handle initialization of global structure
+ */
+static void nss_nludp_private_init(void) {
+	global.mode = NSS_UDP_ST_MODE_DEFAULT;
+#if (LINUX_VERSION_CODE < KERNEL_VERSION(4, 15, 0))
+	init_timer(&global.time_sync_timer);
+	global.time_sync_timer.function = nss_nludp_st_time_sync_timer_cb;
+	global.time_sync_timer.data = (unsigned long)&global;
+
+	init_timer(&global.time_duration_timer);
+	global.time_duration_timer.function = nss_nludp_st_time_duration_timer_cb;
+	global.time_duration_timer.data = (unsigned long)&global;
+#else
+	timer_setup(&global.time_sync_timer, nss_nludp_st_time_sync_timer_cb, 0);
+	timer_setup(&global.test_duration_timer, nss_nludp_st_test_duration_timer_cb, 0);
+#endif
+	INIT_WORK(&global.work, nss_nludp_st_time_sync);
+
 }
 
 /*
@@ -1782,6 +2100,10 @@ bool nss_nludp_st_exit(void)
 		return false;
 	}
 
+	/*
+	 * flush the work queue.
+	 */
+	flush_work(&global.work);
 	return true;
 }
 
@@ -1803,6 +2125,8 @@ bool nss_nludp_st_init(void)
 		nss_nl_info_always("Error: unable to register udp_st family\n");
 		return false;
 	}
+
+	nss_nludp_private_init();
 
 	return true;
 }
