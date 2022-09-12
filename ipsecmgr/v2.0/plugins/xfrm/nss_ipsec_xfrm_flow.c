@@ -1,4 +1,5 @@
 /* Copyright (c) 2021, The Linux Foundation. All rights reserved.
+ * Copyright (c) 2022, Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -50,9 +51,9 @@ static void nss_ipsec_xfrm_flow_final(struct kref *kref)
 	/*
 	 * Release reference to the parent SA.
 	 */
-	if (flow->sa) {
-		nss_ipsec_xfrm_sa_deref(flow->sa);
-		flow->sa = NULL;
+	if (READ_ONCE(flow->sa)) {
+		nss_ipsec_xfrm_sa_deref(READ_ONCE(flow->sa));
+		WRITE_ONCE(flow->sa, NULL);
 	}
 
 	if (flow->pol) {
@@ -194,7 +195,7 @@ struct nss_ipsec_xfrm_flow *nss_ipsec_xfrm_flow_ref(struct nss_ipsec_xfrm_flow *
  */
 bool nss_ipsec_xfrm_flow_update(struct nss_ipsec_xfrm_flow *flow, struct nss_ipsec_xfrm_sa *sa)
 {
-	struct nss_ipsec_xfrm_sa *flow_sa = flow->sa;
+	struct nss_ipsec_xfrm_sa *flow_sa = READ_ONCE(flow->sa);
 	enum nss_ipsecmgr_status status;
 
 	/*
@@ -213,12 +214,14 @@ bool nss_ipsec_xfrm_flow_update(struct nss_ipsec_xfrm_flow *flow, struct nss_ips
 		return true;
 	}
 
+	if (cmpxchg(&flow->sa, flow_sa, sa) != flow_sa) {
+		nss_ipsec_xfrm_info("%p: Flow migrated to newer SA by other CPU\n", flow);
+		return false;
+	}
 
-	nss_ipsec_xfrm_info("%p: Flow migrated from SA %p to SA %p\n", flow, flow_sa, sa);
-
-	xchg(&flow->sa, nss_ipsec_xfrm_sa_ref(sa));
+	nss_ipsec_xfrm_sa_ref(sa);
 	nss_ipsec_xfrm_sa_deref(flow_sa);
-
+	nss_ipsec_xfrm_info("%p: Flow migrated from SA %p to SA %p\n", flow, flow_sa, sa);
 	return true;
 }
 
@@ -236,7 +239,7 @@ void nss_ipsec_xfrm_flow_dealloc(struct nss_ipsec_xfrm_flow *flow)
 
 	atomic64_inc(&drv->stats.flow_dealloced);
 
-	sa = flow->sa;
+	sa = READ_ONCE(flow->sa);
 	BUG_ON(!sa);
 
 	tun = sa->tun;
@@ -282,7 +285,7 @@ struct nss_ipsec_xfrm_flow *nss_ipsec_xfrm_flow_alloc(struct nss_ipsec_xfrm_drv 
 				flow->tuple.sport, flow->tuple.dport);
 	}
 
-	flow->sa = nss_ipsec_xfrm_sa_ref(sa);
+	WRITE_ONCE(flow->sa, nss_ipsec_xfrm_sa_ref(sa));
 
 	status = nss_ipsecmgr_flow_add(sa->tun->dev, &flow->tuple, &sa->tuple);
 	if ((status != NSS_IPSECMGR_DUPLICATE_FLOW) && (status != NSS_IPSECMGR_OK)) {
