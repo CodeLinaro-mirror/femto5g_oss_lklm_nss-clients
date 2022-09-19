@@ -349,7 +349,7 @@ static netdev_tx_t nss_dtlsmgr_ctx_dev_tx(struct sk_buff *skb, struct net_device
 	stats = &encap->stats;
 
 	nhead = dev->needed_headroom;
-	ntail = dev->needed_tailroom;
+	ntail = dev->needed_tailroom + nhead; /* Firmware uses tailroom for header add */
 
 	/*
 	 * Check if skb is shared; unshare in case it is shared
