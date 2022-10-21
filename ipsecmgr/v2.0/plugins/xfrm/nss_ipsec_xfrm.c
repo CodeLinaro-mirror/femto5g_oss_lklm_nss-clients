@@ -1,5 +1,6 @@
 /*
  * Copyright (c) 2021, The Linux Foundation. All rights reserved.
+ * Copyright (c) 2022, Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for any
  * purpose with or without fee is hereby granted, provided that the above
@@ -258,7 +259,7 @@ static void nss_ipsec_xfrm_flush_flow_by_sa(struct nss_ipsec_xfrm_drv *drv, stru
 
 	for (count = NSS_IPSEC_XFRM_FLOW_DB_MAX; count--; db_head++) {
 		list_for_each_entry_safe(flow, tmp, db_head, list_entry) {
-			if (flow->sa == sa) {
+			if (READ_ONCE(flow->sa) == sa) {
 				list_del_init(&flow->list_entry);
 				list_add(&flow->list_entry, &free_head);
 			}
