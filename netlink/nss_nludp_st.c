@@ -875,6 +875,7 @@ static struct neighbour *nss_nludp_st_get_neigh_ipv6(uint32_t dst_addr[4])
 	rt = rt6_lookup(&init_net, &daddr, NULL, 0, NULL, 0);
 #endif
 	if (!rt) {
+		nss_nl_warn("rt6 info lookup failed\n");
 		return NULL;
 	}
 
@@ -891,21 +892,20 @@ static struct neighbour *nss_nludp_st_get_neigh_ipv6(uint32_t dst_addr[4])
 	}
 	dst_release(dst);
 
+	nss_nl_warn("dst neigh info lookup failed\n");
 	return NULL;
 }
 
 /*
  * nss_nludp_st_get_addr_hton()
- *	Convert the ipv6 address from host order to network order.
+ *	Convert the ipv6 address from NSS host order to Linux network order.
  */
 static inline void nss_nludp_st_get_addr_hton(uint32_t src[4], uint32_t dst[4])
 {
-	nss_nludp_st_swap_addr_ipv6(src, dst);
-
-	dst[0] = htonl(dst[0]);
-	dst[1] = htonl(dst[1]);
-	dst[2] = htonl(dst[2]);
-	dst[3] = htonl(dst[3]);
+	dst[0] = htonl(src[0]);
+	dst[1] = htonl(src[1]);
+	dst[2] = htonl(src[2]);
+	dst[3] = htonl(src[3]);
 }
 
 /*
@@ -1951,6 +1951,7 @@ static int nss_nludp_st_ops_uncfg_rule(struct sk_buff *skb, struct genl_info *in
 {
 	struct nss_nludp_st_rule *nl_rule;
 	struct nss_nlcmn *nl_cm;
+	struct nss_udp_st_cfg *uncfg;
 	int ret = 0;
 
 	/*
@@ -1966,6 +1967,15 @@ static int nss_nludp_st_ops_uncfg_rule(struct sk_buff *skb, struct genl_info *in
 	 * Message validation required before accepting the configuration
 	 */
 	nl_rule = container_of(nl_cm, struct nss_nludp_st_rule, cm);
+	uncfg = &nl_rule->num.msg.uncfg;
+
+	/*
+	 * Convert the ipv6 address to NSS foramt.
+	 */
+	if (uncfg->ip_version == NSS_UDP_ST_FLAG_IPV6) {
+		nss_nludp_st_swap_addr_ipv6(uncfg->src_ip.ip.ipv6, uncfg->src_ip.ip.ipv6);
+		nss_nludp_st_swap_addr_ipv6(uncfg->dest_ip.ip.ipv6, uncfg->dest_ip.ip.ipv6);
+	}
 
 	/*
 	 * Unconfigure udp_st node in NSS-FW
@@ -1979,9 +1989,9 @@ static int nss_nludp_st_ops_uncfg_rule(struct sk_buff *skb, struct genl_info *in
 	/*
 	 * Destroy rule based on ip version
 	 */
-	if (nl_rule->num.msg.uncfg.ip_version == NSS_UDP_ST_FLAG_IPV4) {
+	if (uncfg->ip_version == NSS_UDP_ST_FLAG_IPV4) {
 		ret = nss_nludp_st_destroy_ipv4_rule(skb, nl_rule);
-	} else if (nl_rule->num.msg.uncfg.ip_version == NSS_UDP_ST_FLAG_IPV6) {
+	} else if (uncfg->ip_version == NSS_UDP_ST_FLAG_IPV6) {
 		ret = nss_nludp_st_destroy_ipv6_rule(skb, nl_rule);
 	} else {
 		goto fail;
@@ -2009,6 +2019,7 @@ static int nss_nludp_st_ops_cfg_rule(struct sk_buff *skb, struct genl_info *info
 {
 	struct nss_nludp_st_rule *nl_rule;
 	struct nss_nlcmn *nl_cm;
+	struct nss_udp_st_cfg *cfg;
 	int ret = 0;
 
 	/*
@@ -2024,6 +2035,15 @@ static int nss_nludp_st_ops_cfg_rule(struct sk_buff *skb, struct genl_info *info
 	 * Message validation required before accepting the configuration
 	 */
 	nl_rule = container_of(nl_cm, struct nss_nludp_st_rule, cm);
+	cfg = &nl_rule->num.msg.cfg;
+
+	/*
+	 * Convert the ipv6 address to NSS foramt.
+	 */
+	if (cfg->ip_version == NSS_UDP_ST_FLAG_IPV6) {
+		nss_nludp_st_swap_addr_ipv6(cfg->src_ip.ip.ipv6, cfg->src_ip.ip.ipv6);
+		nss_nludp_st_swap_addr_ipv6(cfg->dest_ip.ip.ipv6, cfg->dest_ip.ip.ipv6);
+	}
 
 	/*
 	 * Configure udp_st node in NSS-FW.
@@ -2037,9 +2057,9 @@ static int nss_nludp_st_ops_cfg_rule(struct sk_buff *skb, struct genl_info *info
 	/*
 	 * Create rule based on ip version
 	 */
-	if (nl_rule->num.msg.cfg.ip_version == NSS_UDP_ST_FLAG_IPV4) {
+	if (cfg->ip_version == NSS_UDP_ST_FLAG_IPV4) {
 		ret = nss_nludp_st_create_ipv4_rule(skb, nl_rule);
-	} else if (nl_rule->num.msg.cfg.ip_version == NSS_UDP_ST_FLAG_IPV6) {
+	} else if (cfg->ip_version == NSS_UDP_ST_FLAG_IPV6) {
 		ret = nss_nludp_st_create_ipv6_rule(skb, nl_rule);
 	} else {
 		goto fail;
