@@ -25,6 +25,7 @@
 #include <nss_api_if.h>
 #include <ecm_classifier_mscs_public.h>
 #include <ecm_classifier_emesh_public.h>
+#include <qca_scs_if.h>
 
 #if defined(CONFIG_DYNAMIC_DEBUG)
 
@@ -64,6 +65,7 @@
  */
 static struct ecm_classifier_mscs_callbacks nss_mscs_ecm = {
 	    .get_peer_priority = qca_mscs_peer_lookup_n_get_priority,
+	    .update_skb_priority = qca_scs_peer_lookup_n_rule_match,
 };
 
 /*
