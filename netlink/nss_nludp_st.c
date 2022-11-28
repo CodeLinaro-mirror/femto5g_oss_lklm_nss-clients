@@ -2090,9 +2090,9 @@ static void nss_nludp_private_init(void) {
 	global.time_sync_timer.function = nss_nludp_st_time_sync_timer_cb;
 	global.time_sync_timer.data = (unsigned long)&global;
 
-	init_timer(&global.time_duration_timer);
-	global.time_duration_timer.function = nss_nludp_st_time_duration_timer_cb;
-	global.time_duration_timer.data = (unsigned long)&global;
+	init_timer(&global.test_duration_timer);
+	global.test_duration_timer.function = nss_nludp_st_test_duration_timer_cb;
+	global.test_duration_timer.data = (unsigned long)&global;
 #else
 	timer_setup(&global.time_sync_timer, nss_nludp_st_time_sync_timer_cb, 0);
 	timer_setup(&global.test_duration_timer, nss_nludp_st_test_duration_timer_cb, 0);
