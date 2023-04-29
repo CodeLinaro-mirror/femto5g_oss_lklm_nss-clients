@@ -1,7 +1,7 @@
 /*
  **************************************************************************
  * Copyright (c) 2021, The Linux Foundation. All rights reserved.
- * Copyright (c) 2022 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2022-2023 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -1314,6 +1314,7 @@ static int nss_nludp_st_create_ipv4_rule(struct sk_buff *skb, struct nss_nludp_s
 	struct net_device *net_dev;
 	struct nss_ipv4_nexthop *nexthop;
 	struct sk_buff *resp;
+	struct nss_ipv4_src_mac_rule *src_mac;
 	nss_tx_status_t status;
 	int ret = 0;
 
@@ -1434,6 +1435,18 @@ static int nss_nludp_st_create_ipv4_rule(struct sk_buff *skb, struct nss_nludp_s
 	nexthop->return_nexthop = nircm->conn_rule.return_interface_num;
 
 	nss_nl_info("%px: flow_nexthop:%d return_nexthop:%d\n", skb, nexthop->flow_nexthop, nexthop->return_nexthop);
+
+	/*
+	 * We want acceleration engine to choose the source MAC address which we
+	 * have given to it instead of using the underlying physical interface's MAC address.
+	 */
+	src_mac = &nircm->src_mac_rule;
+
+	memcpy(src_mac->flow_src_mac, nircm->conn_rule.return_mac, ETH_ALEN);
+	memcpy(src_mac->return_src_mac, nircm->conn_rule.flow_mac, ETH_ALEN);
+
+	nircm->valid_flags |= NSS_IPV4_RULE_CREATE_SRC_MAC_VALID;
+	src_mac->mac_valid_flags |= (NSS_IPV4_SRC_MAC_FLOW_VALID | NSS_IPV4_SRC_MAC_RETURN_VALID);
 
 	status = nss_ipv4_tx(nss_ctx, &nim);
 	if (status != NSS_TX_SUCCESS) {
@@ -1728,6 +1741,7 @@ static int nss_nludp_st_create_ipv6_rule(struct sk_buff *skb, struct nss_nludp_s
 	struct net_device *net_dev;
 	struct nss_ipv6_nexthop *nexthop;
 	struct sk_buff *resp;
+	struct nss_ipv6_src_mac_rule *src_mac;
 	nss_tx_status_t status;
 	int ret = 0;
 
@@ -1844,6 +1858,18 @@ static int nss_nludp_st_create_ipv6_rule(struct sk_buff *skb, struct nss_nludp_s
 	nexthop->return_nexthop = nircm->conn_rule.return_interface_num;
 
 	nss_nl_info("flow_nexthop:%d return_nexthop:%d\n", nexthop->flow_nexthop, nexthop->return_nexthop);
+
+	/*
+	 * We want acceleration engine to choose the source MAC address which we
+	 * have given to it instead of using the underlying physical interface's MAC address.
+	 */
+	src_mac = &nircm->src_mac_rule;
+
+	memcpy(src_mac->flow_src_mac, nircm->conn_rule.return_mac, ETH_ALEN);
+	memcpy(src_mac->return_src_mac, nircm->conn_rule.flow_mac, ETH_ALEN);
+
+	nircm->valid_flags |= NSS_IPV6_RULE_CREATE_SRC_MAC_VALID;
+	src_mac->mac_valid_flags |= (NSS_IPV6_SRC_MAC_FLOW_VALID | NSS_IPV6_SRC_MAC_RETURN_VALID);
 
 	status = nss_ipv6_tx(nss_ctx, &nim);
 	if (status != NSS_TX_SUCCESS) {
