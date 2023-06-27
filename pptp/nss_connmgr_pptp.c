@@ -1,7 +1,7 @@
 /*
  **************************************************************************
  * Copyright (c) 2015-2018, 2020, The Linux Foundation. All rights reserved.
- * Copyright (c) 2023 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) 2023, 2025 Qualcomm Innovation Center, Inc. All rights reserved.
  *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
@@ -20,7 +20,11 @@
 #include <linux/version.h>
 #include <linux/module.h>
 #include <linux/types.h>
+#ifdef CONFIG_PREEMPT_RT
+#include <linux/spinlock_types.h>
+#else
 #include <linux/rwlock_types.h>
+#endif
 #include <linux/hashtable.h>
 #include <linux/inetdevice.h>
 #include <linux/ip.h>

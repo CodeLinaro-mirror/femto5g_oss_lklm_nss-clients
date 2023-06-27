@@ -1,6 +1,8 @@
 /*
  **************************************************************************
  * Copyright (c) 2016-2021, The Linux Foundation. All rights reserved.
+ * Copyright (c) 2025 Qualcomm Innovation Center, Inc. All rights reserved.
+ *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
  * above copyright notice and this permission notice appear in all copies.
@@ -24,7 +26,11 @@
 #include <linux/module.h>
 #include <linux/of.h>
 #include <net/ipv6.h>
+#ifdef CONFIG_PREEMPT_RT
+#include <linux/spinlock_types.h>
+#else
 #include <linux/rwlock_types.h>
+#endif
 #include <linux/inetdevice.h>
 #include <linux/if_arp.h>
 #include <linux/version.h>
