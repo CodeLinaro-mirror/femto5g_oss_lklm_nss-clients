@@ -26,7 +26,11 @@
 #include <linux/module.h>
 #include <linux/of.h>
 #include <net/ipv6.h>
+#ifdef CONFIG_PREEMPT_RT
+#include <linux/spinlock_types.h>
+#else
 #include <linux/rwlock_types.h>
+#endif
 #include <linux/if_pppox.h>
 #include <linux/hashtable.h>
 #include <linux/inetdevice.h>

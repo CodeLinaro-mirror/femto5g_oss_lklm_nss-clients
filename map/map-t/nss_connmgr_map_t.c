@@ -24,7 +24,11 @@
 #include <linux/module.h>
 #include <linux/of.h>
 #include <net/ipv6.h>
+#ifdef CONFIG_PREEMPT_RT
+#include <linux/spinlock_types.h>
+#else
 #include <linux/rwlock_types.h>
+#endif
 #include <linux/inetdevice.h>
 #include <linux/if_arp.h>
 #include <linux/version.h>
