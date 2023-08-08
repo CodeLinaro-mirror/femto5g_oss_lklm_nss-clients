@@ -1,6 +1,8 @@
 /*
  **************************************************************************
  * Copyright (c) 2020-2021, The Linux Foundation. All rights reserved.
+ * Copyright (c) 2022-2023, Qualcomm Innovation Center, Inc. All rights reserved.
+ *
  * Permission to use, copy, modify, and/or distribute this software for
  * any purpose with or without fee is hereby granted, provided that the
  * above copyright notice and this permission notice appear in all copies.
@@ -85,6 +87,7 @@ static inline bool nss_mscs_update_skb_prioriy(struct ecm_classifier_mscs_rule_m
 	struct qca_scs_peer_lookup_n_rule_match rule_match_param = {0};
 
 	rule_match_param.dst_dev = match_info->dst_dev;
+	rule_match_param.src_dev = match_info->src_dev;
 	rule_match_param.dst_mac_addr = match_info->dst_mac;
 	rule_match_param.rule_id = match_info->rule_id;
 
